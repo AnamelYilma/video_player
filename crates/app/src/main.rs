@@ -30,9 +30,14 @@ use util::{
     format_volume, lang_matches, step_speed, toggle_z_speed,
 };
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CreateSolidBrush, GetMonitorInfoW, HBRUSH, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromWindow, UpdateWindow, ValidateRect,
+    MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect, MonitorFromWindow, ScreenToClient,
+    UpdateWindow, ValidateRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
@@ -40,29 +45,31 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
-    SetProcessDpiAwarenessContext,
+    GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F4, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_SPACE, VK_TAB, VK_UP,
+    GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F4, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE, GetClientRect,
-    GetCursorPos, GetMessageW, GetParent, GetWindowPlacement, GetWindowRect, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW,
-    MINMAXINFO, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETCLIENTAREAANIMATION,
-    SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SendMessageW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPlacement,
-    SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    WINDOWPLACEMENT, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
-    WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    GetCursorPos, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect,
+    HTCAPTION, HTCLIENT, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW,
+    IsZoomed, KillTimer, LoadCursorW, LoadIconW, MINMAXINFO, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYSIZEFRAME,
+    SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
+    SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, WINDOWPLACEMENT, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST,
+    WM_NCLBUTTONDOWN, WM_NCMOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SIZING,
+    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WNDPROC,
+    WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, w};
 
@@ -72,6 +79,7 @@ const WM_VIDEO_MOUSE: u32 = WM_APP + 45;
 const WM_VIDEO_WHEEL: u32 = WM_APP + 46;
 const WM_VIDEO_DBLCLK: u32 = WM_APP + 47;
 const WM_VIDEO_LEAVE: u32 = WM_APP + 48;
+const WM_OPEN_DIALOG: u32 = WM_APP + 49;
 const WM_DROPFILES_MSG: u32 = 0x0233;
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
@@ -83,19 +91,40 @@ const TIMER_TOAST_FADE: usize = 5;
 const TIMER_OPENING_GRACE: usize = 6;
 const TIMER_SAVE_RESUME: usize = 7;
 
+const APP_ICON_ID: usize = 1; // res/app.rc
+const TIME_REDRAW_MS: u128 = 100;
+
 const WMSZ_LEFT: usize = 1;
 const WMSZ_TOP: usize = 3;
 const WMSZ_BOTTOM: usize = 6;
 const SIZE_MINIMIZED: usize = 1;
+
+#[derive(Clone, Copy)]
+enum Dialog {
+    OpenFiles,
+    OpenFolder,
+    AddFiles,
+    AddFolder,
+    AddSubtitle,
+}
+
+const DIALOGS: [Dialog; 5] = [
+    Dialog::OpenFiles,
+    Dialog::OpenFolder,
+    Dialog::AddFiles,
+    Dialog::AddFolder,
+    Dialog::AddSubtitle,
+];
 
 struct App {
     main_hwnd: HWND,
     video_hwnd: HWND,
     overlay_hwnd: HWND,
     panel_hwnd: HWND,
-    d2d: D2DContext,
     overlay_surf: LayeredSurface,
     panel_surf: Option<PanelSurface>,
+    // Must stay after the surfaces: dropping it shuts COM down, and thumbnails still need COM.
+    d2d: D2DContext,
     mpv: Option<MpvPlayer>,
     lib: Library,
     settings: Settings,
@@ -108,8 +137,7 @@ struct App {
     current_kind: MediaKind,
     paused: bool,
     time_secs: f64,
-    last_drawn_sec: u64,
-    last_drawn_seek_px: i32,
+    last_time_draw: Instant,
     duration_secs: f64,
     video_w: i64,
     video_h: i64,
@@ -156,7 +184,6 @@ struct App {
     popup_mode: bool,
     popup_on_top: PopupOnTop,
     fullscreen: bool,
-    saved_main_rect: Option<RECT>,
     saved_placement: Option<WINDOWPLACEMENT>,
 
     // Alt-hold speed
@@ -178,11 +205,18 @@ struct App {
     animations_enabled: bool,
     tracking_video_mouse: bool,
     tracking_overlay_mouse: bool,
+    last_pointer: POINT,
     pending_high_surrogate: Option<u16>,
 }
 
 thread_local! {
+    // Win32 calls such as SetWindowPos send messages back into our window procs while `App` is
+    // already borrowed, so the procs must use `try_borrow*` and skip those nested messages.
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+fn read_app<R>(f: impl FnOnce(&App) -> R) -> Option<R> {
+    APP.with(|cell| cell.try_borrow().ok().and_then(|g| g.as_ref().map(f)))
 }
 
 fn check_animations_enabled() -> bool {
@@ -218,6 +252,55 @@ fn get_client_size(hwnd: HWND) -> (i32, i32) {
     ((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1))
 }
 
+fn cursor_pos() -> POINT {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    pt
+}
+
+fn normal_placement(hwnd: HWND) -> WINDOWPLACEMENT {
+    let mut wp = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = GetWindowPlacement(hwnd, &mut wp);
+    }
+    wp
+}
+
+fn to_window_rect(r: RECT) -> WindowRect {
+    WindowRect {
+        x: r.left,
+        y: r.top,
+        width: r.right - r.left,
+        height: r.bottom - r.top,
+    }
+}
+
+/// False when the saved place is on a monitor that is gone, or covers a whole one (old settings).
+fn is_usable_rect(r: &WindowRect) -> bool {
+    let rc = RECT {
+        left: r.x,
+        top: r.y,
+        right: r.x + r.width,
+        bottom: r.y + r.height,
+    };
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONULL);
+        if mon.is_invalid() || !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return false;
+        }
+    }
+    r.y >= mi.rcMonitor.top && r.height < mi.rcMonitor.bottom - mi.rcMonitor.top
+}
+
 fn cursor_inside_window(hwnd: HWND) -> bool {
     let mut pt = POINT::default();
     let mut rc = RECT::default();
@@ -244,6 +327,38 @@ fn begin_popup_drag(main_hwnd: HWND) {
     }
 }
 
+/// Shows a file dialog. `App` must not be borrowed here: the dialog runs its own message loop.
+fn run_dialog(owner: HWND, kind: Dialog) {
+    let Some(s) = read_app(|a| a.s()) else {
+        return;
+    };
+    let paths: Vec<PathBuf> = match kind {
+        Dialog::OpenFiles | Dialog::AddFiles => dialogs::pick_media_files(owner, s),
+        Dialog::OpenFolder | Dialog::AddFolder => {
+            dialogs::pick_folder(owner, s).into_iter().collect()
+        }
+        Dialog::AddSubtitle => dialogs::pick_subtitle_file(owner, s).into_iter().collect(),
+    };
+    if paths.is_empty() {
+        return;
+    }
+    APP.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut()
+            && let Some(app) = guard.as_mut()
+        {
+            match kind {
+                Dialog::OpenFiles | Dialog::OpenFolder => app.open_paths(&paths),
+                Dialog::AddFiles | Dialog::AddFolder => app.add_to_active(&paths),
+                Dialog::AddSubtitle => {
+                    if let Some(ref mpv) = app.mpv {
+                        mpv.add_sub_file(&paths[0], true);
+                    }
+                }
+            }
+        }
+    });
+}
+
 fn handle_drop_hdrop(hdrop: HDROP) {
     let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
     let mut paths = Vec::new();
@@ -266,7 +381,9 @@ fn handle_drop_hdrop(hdrop: HDROP) {
         return;
     }
     APP.with(|cell| {
-        if let Some(app) = cell.borrow_mut().as_mut() {
+        if let Ok(mut guard) = cell.try_borrow_mut()
+            && let Some(app) = guard.as_mut()
+        {
             app.open_paths(&paths);
         }
     });
@@ -274,6 +391,11 @@ fn handle_drop_hdrop(hdrop: HDROP) {
 
 fn wheel_delta(wparam: WPARAM) -> i16 {
     ((wparam.0 >> 16) as u16) as i16
+}
+
+fn screen_xy(lparam: LPARAM) -> (i32, i32) {
+    let (x, y) = mouse_xy(lparam);
+    (x as i32, y as i32)
 }
 
 fn mouse_xy(lparam: LPARAM) -> (f32, f32) {
@@ -335,6 +457,8 @@ impl App {
     }
 
     fn sync_child_windows(&mut self) {
+        // WM_DPICHANGED can arrive nested and be skipped, so read the scale again here.
+        self.dpi = unsafe { GetDpiForWindow(self.main_hwnd) }.max(96);
         let (w, h) = get_client_size(self.main_hwnd);
         let s = self.scale();
         let show_panel = self.panel_open && !self.popup_mode;
@@ -495,6 +619,7 @@ impl App {
             popup_mode: self.popup_mode,
             popup_on_top: self.popup_on_top,
             fullscreen: self.fullscreen,
+            maximized: unsafe { IsZoomed(self.main_hwnd) }.as_bool(),
             paused: self.paused,
             time_secs: self.time_secs,
             duration_secs: self.duration_secs,
@@ -597,9 +722,54 @@ impl App {
         self.panel_surf = Some(ps);
     }
 
+    fn on_pointer_move(&mut self) {
+        let pt = cursor_pos();
+        // Windows sends WM_MOUSEMOVE without movement when a window under the pointer changes.
+        // Hiding the overlay does that, so reacting to it would bring the controls straight back.
+        if pt != self.last_pointer {
+            self.last_pointer = pt;
+            self.show_controls();
+        }
+    }
+
+    /// The resize edge under a screen point. It reaches inside the picture, because the native
+    /// border is invisible and only a few pixels wide.
+    fn resize_edge(&self, x: i32, y: i32, over_control: bool) -> Option<u32> {
+        if self.fullscreen || unsafe { IsZoomed(self.main_hwnd) }.as_bool() {
+            return None;
+        }
+        let mut pt = POINT { x, y };
+        unsafe {
+            let _ = ScreenToClient(self.main_hwnd, &mut pt);
+        }
+        let (w, h) = get_client_size(self.main_hwnd);
+        ui_state::resize_edge(pt.x, pt.y, w, h, self.scale(), over_control)
+    }
+
+    /// Shows or hides the arrow, but never replaces the resize arrow at an edge or during a drag.
+    fn update_cursor(&self, show: bool) {
+        let pt = cursor_pos();
+        let resizing = unsafe { GetCapture() } == self.main_hwnd;
+        if !resizing && self.resize_edge(pt.x, pt.y, false).is_none() {
+            set_cursor_visible(show);
+        }
+    }
+
+    /// The top strip of the main window moves it, in place of the Windows title bar.
+    fn in_title_strip(&self, screen_y: i32) -> bool {
+        if self.popup_mode || self.fullscreen {
+            return false;
+        }
+        let mut pt = POINT::default();
+        unsafe {
+            let _ = ClientToScreen(self.main_hwnd, &mut pt);
+        }
+        screen_y < pt.y + (metrics::TITLE_STRIP_H * self.scale()).round() as i32
+    }
+
     fn show_controls(&mut self) {
         self.reset_hide_timer();
-        set_cursor_visible(true);
+        self.update_cursor(true);
         if self.controls_visible
             && (self.controls_alpha - 1.0).abs() < 0.01
             && self.fade_target >= 1.0
@@ -627,7 +797,10 @@ impl App {
         if self.more_open || self.hover_view_open || self.seeking_drag {
             return;
         }
-        set_cursor_visible(false);
+        unsafe {
+            let _ = KillTimer(Some(self.main_hwnd), TIMER_HIDE_CONTROLS);
+        }
+        self.update_cursor(self.is_empty_state());
         if self.animations_enabled {
             self.fade_from = self.controls_alpha;
             self.fade_target = 0.0;
@@ -789,8 +962,6 @@ impl App {
         self.pending_sidecar_subs.clear();
         self.eof_handled = false;
         self.time_secs = 0.0;
-        self.last_drawn_sec = u64::MAX;
-        self.last_drawn_seek_px = -1;
         self.duration_secs = 0.0;
         self.paused = false;
         self.resume_dirty = false;
@@ -826,10 +997,7 @@ impl App {
             }
         }
 
-        self.controls_visible = false;
-        self.controls_alpha = 0.0;
         unsafe {
-            let _ = KillTimer(Some(self.main_hwnd), TIMER_HIDE_CONTROLS);
             SetTimer(
                 Some(self.main_hwnd),
                 TIMER_OPENING_GRACE,
@@ -920,6 +1088,41 @@ impl App {
         });
     }
 
+    fn request_dialog(&self, kind: Dialog) {
+        unsafe {
+            let _ = PostMessageW(
+                Some(self.main_hwnd),
+                WM_OPEN_DIALOG,
+                WPARAM(kind as usize),
+                LPARAM(0),
+            );
+        }
+    }
+
+    /// Adds files or one folder to the open playlist, and starts playing when nothing is.
+    fn add_to_active(&mut self, paths: &[PathBuf]) {
+        let pid = self.lib.active_playlist_id.clone();
+        if paths[0].is_dir() {
+            self.lib.add_folder_to(&pid, &paths[0]);
+        } else {
+            self.lib.add_files(&pid, paths);
+        }
+        let _ = library::save_library(&self.lib.to_data());
+        if self.playing_path.is_none() {
+            let items = &self.lib.active_playlist().items;
+            let key = normalize_path_key(&paths[0]);
+            let idx = items
+                .iter()
+                .position(|i| normalize_path_key(&i.path) == key)
+                .unwrap_or(0);
+            if let Some(path) = items.get(idx).map(|i| i.path.clone()) {
+                self.play_item_at(idx, &path);
+            }
+        }
+        self.queue_next_thumbnail();
+        self.render_all();
+    }
+
     fn play_next(&mut self) {
         if let Some(next) = self
             .lib
@@ -1001,21 +1204,12 @@ impl App {
                         self.playback_started_for_thumbs = true;
                         self.queue_next_thumbnail();
                     }
-                    if self.controls_visible {
-                        let sec = t as u64;
-                        let (vw, _) = get_client_size(self.video_hwnd);
-                        let seek_px = if self.duration_secs > 0.0 {
-                            ((t / self.duration_secs) * vw as f64) as i32
-                        } else {
-                            0
-                        };
-                        if sec != self.last_drawn_sec
-                            || (seek_px - self.last_drawn_seek_px).abs() >= 1
-                        {
-                            self.last_drawn_sec = sec;
-                            self.last_drawn_seek_px = seek_px;
-                            need_overlay = true;
-                        }
+                    // A redraw per video frame starves WM_TIMER and input, so controls never hide.
+                    if self.controls_visible
+                        && self.last_time_draw.elapsed().as_millis() >= TIME_REDRAW_MS
+                    {
+                        self.last_time_draw = Instant::now();
+                        need_overlay = true;
                     }
                 }
                 MpvEventKind::Duration(d) => {
@@ -1219,12 +1413,17 @@ impl App {
         } else {
             self.settings.video_light + metrics::LIGHT_STEP
         };
-        self.settings.video_light = next;
+        self.set_light(next);
+    }
+
+    fn set_light(&mut self, light: i32) {
+        let light = light.clamp(metrics::LIGHT_MIN, metrics::LIGHT_MAX);
+        self.settings.video_light = light;
         if let Some(ref mpv) = self.mpv {
-            mpv.set_video_light(next);
+            mpv.set_video_light(light);
         }
         self.persist_settings();
-        self.show_toast(format_light(next), false);
+        self.show_toast(format_light(light), false);
     }
 
     fn toggle_fullscreen(&mut self) {
@@ -1233,12 +1432,7 @@ impl App {
         }
         unsafe {
             if !self.fullscreen {
-                let mut wp = WINDOWPLACEMENT {
-                    length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-                    ..Default::default()
-                };
-                let _ = GetWindowPlacement(self.main_hwnd, &mut wp);
-                self.saved_placement = Some(wp);
+                self.saved_placement = Some(normal_placement(self.main_hwnd));
                 let mon = MonitorFromWindow(self.main_hwnd, MONITOR_DEFAULTTONEAREST);
                 let mut mi = MONITORINFO {
                     cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -1262,18 +1456,33 @@ impl App {
                 );
                 self.fullscreen = true;
             } else {
-                SetWindowLongPtrW(
-                    self.main_hwnd,
-                    GWL_STYLE,
-                    (WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize,
-                );
-                if let Some(wp) = self.saved_placement.take() {
-                    let _ = SetWindowPlacement(self.main_hwnd, &wp);
-                }
+                self.restore_main_frame(HWND_TOP);
                 self.fullscreen = false;
             }
         }
         self.sync_child_windows();
+    }
+
+    fn restore_main_frame(&mut self, z: HWND) {
+        unsafe {
+            SetWindowLongPtrW(
+                self.main_hwnd,
+                GWL_STYLE,
+                (WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize,
+            );
+            if let Some(wp) = self.saved_placement.take() {
+                let _ = SetWindowPlacement(self.main_hwnd, &wp);
+            }
+            let _ = SetWindowPos(
+                self.main_hwnd,
+                Some(z),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
+            );
+        }
     }
 
     fn enter_popup(&mut self) {
@@ -1283,11 +1492,7 @@ impl App {
         if self.fullscreen {
             self.toggle_fullscreen();
         }
-        let mut rc = RECT::default();
-        unsafe {
-            let _ = GetWindowRect(self.main_hwnd, &mut rc);
-        }
-        self.saved_main_rect = Some(rc);
+        self.saved_placement = Some(normal_placement(self.main_hwnd));
         self.more_open = false;
         self.hover_view_open = false;
         self.panel_open = false;
@@ -1298,7 +1503,12 @@ impl App {
         self.popup_on_top = PopupOnTop::WhilePlaying;
 
         let s = self.scale();
-        let rect = if let Some(ref saved) = self.settings.popup_rect {
+        let rect = if let Some(saved) = self
+            .settings
+            .popup_rect
+            .as_ref()
+            .filter(|r| is_usable_rect(r))
+        {
             let min_w = (metrics::POPUP_MIN_W as f32 * s).round() as i32;
             let (pw, ph) =
                 aspect_locked_size(saved.width, saved.height, self.video_aspect(), min_w, false);
@@ -1341,6 +1551,7 @@ impl App {
         }
         self.controls_visible = false;
         self.controls_alpha = 0.0;
+        self.fade_target = 0.0;
         self.sync_child_windows();
     }
 
@@ -1348,38 +1559,24 @@ impl App {
         if !self.popup_mode {
             return;
         }
-        let mut pr = RECT::default();
-        unsafe {
-            let _ = GetWindowRect(self.main_hwnd, &mut pr);
-        }
-        self.settings.popup_rect = Some(WindowRect {
-            x: pr.left,
-            y: pr.top,
-            width: pr.right - pr.left,
-            height: pr.bottom - pr.top,
-        });
+        self.settings.popup_rect = Some(to_window_rect(
+            normal_placement(self.main_hwnd).rcNormalPosition,
+        ));
         self.persist_settings();
         self.popup_mode = false;
-
-        unsafe {
-            SetWindowLongPtrW(
-                self.main_hwnd,
-                GWL_STYLE,
-                (WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize,
-            );
-            if let Some(rc) = self.saved_main_rect.take() {
-                let _ = SetWindowPos(
-                    self.main_hwnd,
-                    Some(HWND_NOTOPMOST),
-                    rc.left,
-                    rc.top,
-                    rc.right - rc.left,
-                    rc.bottom - rc.top,
-                    SWP_SHOWWINDOW,
-                );
-            }
-        }
+        self.restore_main_frame(HWND_NOTOPMOST);
         self.sync_child_windows();
+    }
+
+    fn post_syscommand(&self, cmd: u32) {
+        unsafe {
+            let _ = PostMessageW(
+                Some(self.main_hwnd),
+                WM_SYSCOMMAND,
+                WPARAM(cmd as usize),
+                LPARAM(0),
+            );
+        }
     }
 
     fn handle_control_click(&mut self, id: ControlId, click_x: f32, from_mouse: bool) {
@@ -1426,7 +1623,7 @@ impl App {
                 }
             }
             ControlId::PopupWindow => self.exit_popup(),
-            ControlId::PopupClose => unsafe {
+            ControlId::PopupClose | ControlId::WinClose => unsafe {
                 let _ = PostMessageW(Some(self.main_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             },
             ControlId::More => {
@@ -1439,31 +1636,12 @@ impl App {
                 self.update_sub_scale(vh);
             }
             ControlId::Fullscreen => self.toggle_fullscreen(),
-            ControlId::EmptyAddFolder => {
-                if let Some(dir) = dialogs::pick_folder(self.main_hwnd, self.s()) {
-                    self.open_path(&dir, false);
-                }
-            }
-            ControlId::EmptySelectFiles => {
-                let files = dialogs::pick_media_files(self.main_hwnd, self.s());
-                if !files.is_empty() {
-                    let pid = self.lib.active_playlist_id.clone();
-                    self.lib.add_files(&pid, &files);
-                    let _ = library::save_library(&self.lib.to_data());
-                    if self.playing_path.is_none() {
-                        let key = normalize_path_key(&files[0]);
-                        let idx = self
-                            .lib
-                            .active_playlist()
-                            .items
-                            .iter()
-                            .position(|i| normalize_path_key(&i.path) == key)
-                            .unwrap_or(0);
-                        self.play_item_at(idx, &files[0]);
-                    } else {
-                        self.render_all();
-                    }
-                }
+            ControlId::EmptyAddFolder => self.request_dialog(Dialog::OpenFolder),
+            ControlId::EmptySelectFiles => self.request_dialog(Dialog::AddFiles),
+            ControlId::WinMinimize => self.post_syscommand(SC_MINIMIZE),
+            ControlId::WinMaximize => {
+                let zoomed = unsafe { IsZoomed(self.main_hwnd) }.as_bool();
+                self.post_syscommand(if zoomed { SC_RESTORE } else { SC_MAXIMIZE });
             }
             ControlId::MoreBack => {
                 self.more_page = MorePage::Root;
@@ -1486,7 +1664,7 @@ impl App {
             ControlId::MoreChoice(idx) => {
                 match self.more_page {
                     MorePage::Speed => {
-                        let sp = 0.5 + idx as f64 * 0.5;
+                        let sp = metrics::SPEED_MIN + idx as f64 * metrics::SPEED_STEP;
                         self.settings.speed = sp;
                         if (sp - 1.0).abs() > 0.01 {
                             self.settings.last_non_one_speed = sp;
@@ -1525,11 +1703,8 @@ impl App {
                             if let Some(ref mpv) = self.mpv {
                                 mpv.set_sub_track(Some(id));
                             }
-                        } else if let Some(sub_file) =
-                            dialogs::pick_subtitle_file(self.main_hwnd, self.s())
-                            && let Some(ref mpv) = self.mpv
-                        {
-                            mpv.add_sub_file(&sub_file, true);
+                        } else {
+                            self.request_dialog(Dialog::AddSubtitle);
                         }
                     }
                     MorePage::Shuffle => {
@@ -1622,47 +1797,14 @@ impl App {
                 self.panel_add_open = !self.panel_add_open;
                 self.render_panel_now();
             }
-            PanelHit::AddSelectFiles => {
+            PanelHit::AddSelectFiles | PanelHit::AddFolder => {
                 self.panel_add_open = false;
-                let files = dialogs::pick_media_files(self.main_hwnd, self.s());
-                if !files.is_empty() {
-                    let pid = self.lib.active_playlist_id.clone();
-                    self.lib.add_files(&pid, &files);
-                    let _ = library::save_library(&self.lib.to_data());
-                    if self.playing_path.is_none() {
-                        let key = normalize_path_key(&files[0]);
-                        let idx = self
-                            .lib
-                            .active_playlist()
-                            .items
-                            .iter()
-                            .position(|i| normalize_path_key(&i.path) == key)
-                            .unwrap_or(0);
-                        self.play_item_at(idx, &files[0]);
-                    }
-                    self.queue_next_thumbnail();
-                }
-                self.render_all();
-            }
-            PanelHit::AddFolder => {
-                self.panel_add_open = false;
-                if let Some(dir) = dialogs::pick_folder(self.main_hwnd, self.s()) {
-                    let pid = self.lib.active_playlist_id.clone();
-                    self.lib.add_folder_to(&pid, &dir);
-                    let _ = library::save_library(&self.lib.to_data());
-                    if self.playing_path.is_none()
-                        && let Some(first) = self
-                            .lib
-                            .active_playlist()
-                            .items
-                            .first()
-                            .map(|i| i.path.clone())
-                    {
-                        self.play_item_at(0, &first);
-                    }
-                    self.queue_next_thumbnail();
-                }
-                self.render_all();
+                self.render_panel_now();
+                self.request_dialog(if id == PanelHit::AddFolder {
+                    Dialog::AddFolder
+                } else {
+                    Dialog::AddFiles
+                });
             }
             PanelHit::AddNewPlaylist => {
                 self.panel_add_open = false;
@@ -1729,6 +1871,9 @@ impl App {
                 ControlId::Popup,
                 ControlId::More,
                 ControlId::Fullscreen,
+                ControlId::WinMinimize,
+                ControlId::WinMaximize,
+                ControlId::WinClose,
             ]
         } else {
             vec![
@@ -1740,6 +1885,9 @@ impl App {
                 ControlId::Popup,
                 ControlId::More,
                 ControlId::Fullscreen,
+                ControlId::WinMinimize,
+                ControlId::WinMaximize,
+                ControlId::WinClose,
             ]
         };
         let next = match self.focused_control {
@@ -1805,14 +1953,11 @@ impl App {
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
 
         if ctrl && vk == b'O' as u32 {
-            if shift {
-                if let Some(dir) = dialogs::pick_folder(self.main_hwnd, self.s()) {
-                    self.open_path(&dir, false);
-                }
+            self.request_dialog(if shift {
+                Dialog::OpenFolder
             } else {
-                let files = dialogs::pick_media_files(self.main_hwnd, self.s());
-                self.open_paths(&files);
-            }
+                Dialog::OpenFiles
+            });
             return true;
         }
 
@@ -1829,6 +1974,12 @@ impl App {
             x if x == b'A' as u32 => self.cycle_audio_lang(),
             x if x == b'S' as u32 => self.cycle_subtitle(),
             x if x == b'B' as u32 => self.cycle_light(),
+            x if x == b'9' as u32 => {
+                self.set_light(self.settings.video_light + metrics::LIGHT_STEP)
+            }
+            x if x == b'0' as u32 => {
+                self.set_light(self.settings.video_light - metrics::LIGHT_STEP)
+            }
             x if x == b'N' as u32 => self.play_next(),
             x if x == b'P' as u32 => {
                 if self.popup_mode {
@@ -1898,44 +2049,25 @@ unsafe extern "system" fn video_wnd_proc(
     let parent = unsafe { GetParent(hwnd) }.ok();
     match msg {
         WM_NCHITTEST => {
-            if let Some(p) = parent {
-                let (is_popup, scale) = APP.with(|c| {
-                    c.borrow()
-                        .as_ref()
-                        .map(|a| (a.popup_mode, a.scale()))
-                        .unwrap_or((false, 1.0))
-                });
-                if is_popup {
-                    let pt_x = (lparam.0 & 0xFFFF) as i16 as i32;
-                    let pt_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                    let mut rc = RECT::default();
-                    unsafe {
-                        let _ = GetWindowRect(p, &mut rc);
-                    }
-                    let b = (8.0 * scale).round() as i32;
-                    if pt_x < rc.left + b
-                        || pt_x >= rc.right - b
-                        || pt_y < rc.top + b
-                        || pt_y >= rc.bottom - b
-                    {
-                        return LRESULT(HTTRANSPARENT as isize);
-                    }
+            if parent.is_some() {
+                let (x, y) = screen_xy(lparam);
+                if read_app(|a| a.resize_edge(x, y, false).is_some() || a.in_title_strip(y))
+                    == Some(true)
+                {
+                    return LRESULT(HTTRANSPARENT as isize);
                 }
             }
         }
         WM_SETCURSOR => {
-            let show = APP.with(|c| {
-                c.borrow()
-                    .as_ref()
-                    .is_none_or(|a| a.controls_visible || a.more_open || a.hover_view_open)
-            });
+            let show = read_app(|a| a.controls_visible || a.more_open || a.hover_view_open)
+                .unwrap_or(true);
             set_cursor_visible(show);
             return LRESULT(1);
         }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
             if let Some(p) = parent {
                 if msg == WM_LBUTTONDOWN {
-                    let is_popup = APP.with(|c| c.borrow().as_ref().is_some_and(|a| a.popup_mode));
+                    let is_popup = read_app(|a| a.popup_mode).unwrap_or(false);
                     if is_popup {
                         begin_popup_drag(p);
                         return LRESULT(0);
@@ -1976,19 +2108,39 @@ unsafe extern "system" fn overlay_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_SETCURSOR => {
-            let show = APP.with(|c| {
-                c.borrow().as_ref().is_none_or(|a| {
-                    a.controls_visible || a.more_open || a.hover_view_open || a.is_empty_state()
-                })
+        WM_NCHITTEST => {
+            let (x, y) = screen_xy(lparam);
+            let mut pt = POINT { x, y };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut pt);
+            }
+            let passes = read_app(|a| {
+                let over_control = a
+                    .overlay_hits
+                    .iter()
+                    .any(|z| z.rect.contains(pt.x as f32, pt.y as f32));
+                a.resize_edge(x, y, over_control).is_some()
+                    || (a.in_title_strip(y) && !over_control)
             });
+            if passes == Some(true) {
+                return LRESULT(HTTRANSPARENT as isize);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_SETCURSOR => {
+            let show = read_app(|a| {
+                a.controls_visible || a.more_open || a.hover_view_open || a.is_empty_state()
+            })
+            .unwrap_or(true);
             set_cursor_visible(show);
             return LRESULT(1);
         }
         WM_MOUSEMOVE => {
             let (mx, my) = mouse_xy(lparam);
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     if !app.tracking_overlay_mouse {
                         let mut tme = TRACKMOUSEEVENT {
                             cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -2001,7 +2153,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                         }
                         app.tracking_overlay_mouse = true;
                     }
-                    app.show_controls();
+                    app.on_pointer_move();
                     if app.seeking_drag
                         && let Some(zone) =
                             app.overlay_hits.iter().find(|z| z.id == ControlId::SeekBar)
@@ -2062,7 +2214,9 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_MOUSELEAVE_MSG => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     app.tracking_overlay_mouse = false;
                     if app.hover_control.take().is_some() {
                         app.render_overlay_now();
@@ -2086,9 +2240,18 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_LBUTTONDOWN => {
             let (mx, my) = mouse_xy(lparam);
+            // The overlay never takes activation itself. Without this, the app behind stays active,
+            // so clicking it does not raise it over a pop-up that is no longer on top.
+            if let Some(main) = read_app(|a| a.main_hwnd) {
+                unsafe {
+                    let _ = SetForegroundWindow(main);
+                }
+            }
             let mut start_drag_main = None;
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     let hit = app
                         .overlay_hits
                         .iter()
@@ -2114,7 +2277,8 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_LBUTTONUP => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut()
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
                     && app.seeking_drag
                 {
                     app.seeking_drag = false;
@@ -2128,7 +2292,9 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_MOUSEWHEEL => {
             let delta = wheel_delta(wparam);
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     if app.more_open {
                         app.more_scroll = (app.more_scroll - (delta as f32) * 0.4)
                             .clamp(0.0, app.more_max_scroll);
@@ -2149,7 +2315,9 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let mut handled = false;
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     handled = app.handle_key_down(wparam.0 as u32, lparam);
                 }
             });
@@ -2162,7 +2330,9 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_KEYUP | WM_SYSKEYUP => {
             if wparam.0 as u32 == VK_MENU.0 as u32 {
                 APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
+                    if let Ok(mut guard) = cell.try_borrow_mut()
+                        && let Some(app) = guard.as_mut()
+                    {
                         app.release_alt_speed();
                     }
                 });
@@ -2181,9 +2351,29 @@ unsafe extern "system" fn panel_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCHITTEST => {
+            let (x, y) = screen_xy(lparam);
+            let mut pt = POINT { x, y };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut pt);
+            }
+            let passes = read_app(|a| {
+                let over_control = a
+                    .panel_hits
+                    .iter()
+                    .any(|z| z.rect.contains(pt.x as f32, pt.y as f32));
+                a.resize_edge(x, y, over_control).is_some()
+            });
+            if passes == Some(true) {
+                return LRESULT(HTTRANSPARENT as isize);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_PAINT => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     app.render_panel_now();
                 }
             });
@@ -2195,7 +2385,9 @@ unsafe extern "system" fn panel_wnd_proc(
         WM_MOUSEMOVE => {
             let (mx, my) = mouse_xy(lparam);
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     let hit = app
                         .panel_hits
                         .iter()
@@ -2213,7 +2405,9 @@ unsafe extern "system" fn panel_wnd_proc(
         WM_LBUTTONDOWN => {
             let (mx, my) = mouse_xy(lparam);
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     let hit = app
                         .panel_hits
                         .iter()
@@ -2234,7 +2428,9 @@ unsafe extern "system" fn panel_wnd_proc(
         WM_MOUSEWHEEL => {
             let delta = wheel_delta(wparam);
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     app.panel_scroll =
                         (app.panel_scroll - (delta as f32) * 0.5).clamp(0.0, app.panel_max_scroll);
                     app.render_panel_now();
@@ -2259,7 +2455,9 @@ unsafe extern "system" fn main_wnd_proc(
     match msg {
         WM_MOVE => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow().as_ref() {
+                if let Ok(guard) = cell.try_borrow()
+                    && let Some(app) = guard.as_ref()
+                {
                     app.reposition_overlay();
                 }
             });
@@ -2267,7 +2465,9 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_SIZE => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     let is_min = wparam.0 == SIZE_MINIMIZED;
                     app.minimized = is_min;
                     if is_min {
@@ -2284,7 +2484,9 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_SETTINGCHANGE => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     app.animations_enabled = check_animations_enabled();
                 }
             });
@@ -2293,24 +2495,20 @@ unsafe extern "system" fn main_wnd_proc(
         WM_GETMINMAXINFO => {
             let mmi = lparam.0 as *mut MINMAXINFO;
             if !mmi.is_null() {
-                let (min_w, min_h) = APP.with(|cell| {
-                    cell.borrow()
-                        .as_ref()
-                        .map(|a| {
-                            let s = a.scale();
-                            if a.popup_mode {
-                                let mw = (metrics::POPUP_MIN_W as f32 * s).round() as i32;
-                                let mh = ((mw as f64) / a.video_aspect()).round().max(100.0) as i32;
-                                (mw, mh)
-                            } else {
-                                (
-                                    (metrics::MIN_WINDOW_W as f32 * s) as i32,
-                                    (metrics::MIN_WINDOW_H as f32 * s) as i32,
-                                )
-                            }
-                        })
-                        .unwrap_or((metrics::MIN_WINDOW_W, metrics::MIN_WINDOW_H))
-                });
+                let (min_w, min_h) = read_app(|a| {
+                    let s = a.scale();
+                    if a.popup_mode {
+                        let mw = (metrics::POPUP_MIN_W as f32 * s).round() as i32;
+                        let mh = ((mw as f64) / a.video_aspect()).round().max(100.0) as i32;
+                        (mw, mh)
+                    } else {
+                        (
+                            (metrics::MIN_WINDOW_W as f32 * s) as i32,
+                            (metrics::MIN_WINDOW_H as f32 * s) as i32,
+                        )
+                    }
+                })
+                .unwrap_or((metrics::MIN_WINDOW_W, metrics::MIN_WINDOW_H));
                 unsafe {
                     (*mmi).ptMinTrackSize.x = min_w;
                     (*mmi).ptMinTrackSize.y = min_h;
@@ -2320,7 +2518,8 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_SIZING => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow().as_ref()
+                if let Ok(guard) = cell.try_borrow()
+                    && let Some(app) = guard.as_ref()
                     && app.popup_mode
                 {
                     let r = unsafe { &mut *(lparam.0 as *mut RECT) };
@@ -2349,49 +2548,15 @@ unsafe extern "system" fn main_wnd_proc(
             LRESULT(1)
         }
         WM_NCHITTEST => {
+            let (x, y) = screen_xy(lparam);
+            if let Some(edge) = read_app(|a| a.resize_edge(x, y, false)).flatten() {
+                return LRESULT(edge as isize);
+            }
             let def = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-            let (is_popup, scale) = APP.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .map(|a| (a.popup_mode, a.scale()))
-                    .unwrap_or((false, 1.0))
-            });
-            if is_popup {
-                let pt_x = (lparam.0 & 0xFFFF) as i16 as i32;
-                let pt_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                let mut rc = RECT::default();
-                unsafe {
-                    let _ = GetWindowRect(hwnd, &mut rc);
-                }
-                let b = (8.0 * scale).round() as i32;
-                let left = pt_x < rc.left + b;
-                let right = pt_x >= rc.right - b;
-                let top = pt_y < rc.top + b;
-                let bottom = pt_y >= rc.bottom - b;
-                if top && left {
-                    return LRESULT(HTTOPLEFT as isize);
-                }
-                if top && right {
-                    return LRESULT(HTTOPRIGHT as isize);
-                }
-                if bottom && left {
-                    return LRESULT(HTBOTTOMLEFT as isize);
-                }
-                if bottom && right {
-                    return LRESULT(HTBOTTOMRIGHT as isize);
-                }
-                if left {
-                    return LRESULT(HTLEFT as isize);
-                }
-                if right {
-                    return LRESULT(HTRIGHT as isize);
-                }
-                if top {
-                    return LRESULT(HTTOP as isize);
-                }
-                if bottom {
-                    return LRESULT(HTBOTTOM as isize);
-                }
+            if def.0 != HTCLIENT as isize {
+                return def;
+            }
+            if read_app(|a| a.popup_mode || a.in_title_strip(y)) == Some(true) {
                 return LRESULT(HTCAPTION as isize);
             }
             def
@@ -2400,7 +2565,9 @@ unsafe extern "system" fn main_wnd_proc(
             let new_dpi = (wparam.0 & 0xFFFF) as u32;
             let suggested = lparam.0 as *const RECT;
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     app.dpi = new_dpi.max(96);
                     if !suggested.is_null() {
                         let r = unsafe { *suggested };
@@ -2421,9 +2588,57 @@ unsafe extern "system" fn main_wnd_proc(
             });
             LRESULT(0)
         }
+        // Keep the invisible resize borders and shadow, but give the title bar area to the video.
+        WM_NCCALCSIZE
+            if unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32 & WS_CAPTION.0
+                == WS_CAPTION.0 =>
+        {
+            // SAFETY: for both wparam values lparam starts with the proposed window RECT.
+            let top = unsafe { (*(lparam.0 as *const RECT)).top };
+            let res = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            let inset = if unsafe { IsZoomed(hwnd) }.as_bool() {
+                // A maximised window hangs over the screen edge by its border.
+                let dpi = unsafe { GetDpiForWindow(hwnd) };
+                unsafe {
+                    GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                        + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+                }
+            } else {
+                0
+            };
+            unsafe {
+                (*(lparam.0 as *mut RECT)).top = top + inset;
+            }
+            res
+        }
+        WM_NCMOUSEMOVE => {
+            APP.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
+                    app.on_pointer_move();
+                }
+            });
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_SETCURSOR
+            if (lparam.0 & 0xFFFF) as u32 == HTCAPTION
+                && read_app(|a| a.controls_visible) == Some(false) =>
+        {
+            set_cursor_visible(false);
+            LRESULT(1)
+        }
+        WM_OPEN_DIALOG => {
+            if let Some(kind) = DIALOGS.get(wparam.0) {
+                run_dialog(hwnd, *kind);
+            }
+            LRESULT(0)
+        }
         WM_MPV_WAKEUP => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     app.handle_mpv_events();
                 }
             });
@@ -2431,7 +2646,9 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_SUBS_FOUND => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     while let Ok((media_path, found)) = app.subs_rx.try_recv() {
                         if app.playing_path.as_ref() == Some(&media_path) && !app.subs_scan_done {
                             app.subs_scan_done = true;
@@ -2445,7 +2662,9 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_THUMB_READY => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     while app.thumb_rx.try_recv().is_ok() {}
                     app.thumb_worker_busy = false;
                     if let Some(ref mut ps) = app.panel_surf {
@@ -2461,7 +2680,9 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_VIDEO_MOUSE => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     if !app.tracking_video_mouse {
                         let mut tme = TRACKMOUSEEVENT {
                             cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -2481,14 +2702,20 @@ unsafe extern "system" fn main_wnd_proc(
                         let (_, vh) = get_client_size(app.video_hwnd);
                         app.update_sub_scale(vh);
                     }
-                    app.show_controls();
+                    if wparam.0 as u32 == WM_MOUSEMOVE {
+                        app.on_pointer_move();
+                    } else {
+                        app.show_controls();
+                    }
                 }
             });
             LRESULT(0)
         }
         WM_VIDEO_DBLCLK => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     app.toggle_fullscreen();
                 }
             });
@@ -2497,7 +2724,9 @@ unsafe extern "system" fn main_wnd_proc(
         WM_VIDEO_WHEEL => {
             let delta = wheel_delta(wparam);
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     if delta > 0 {
                         app.change_volume(metrics::VOLUME_STEP);
                     } else if delta < 0 {
@@ -2509,7 +2738,9 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_VIDEO_LEAVE => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     app.tracking_video_mouse = false;
                     // Moving from video onto an overlay button triggers video WM_MOUSELEAVE; ignore it if still inside window.
                     if !cursor_inside_window(app.main_hwnd)
@@ -2525,14 +2756,12 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_TIMER => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     match wparam.0 {
-                        TIMER_HIDE_CONTROLS => {
-                            unsafe {
-                                let _ = KillTimer(Some(hwnd), TIMER_HIDE_CONTROLS);
-                            }
-                            app.start_hide_controls();
-                        }
+                        // Keeps ticking while a menu blocks hiding, so they hide after it closes.
+                        TIMER_HIDE_CONTROLS => app.start_hide_controls(),
                         TIMER_FADE_TICK => {
                             let mut keep = false;
                             if app.fade_target != app.controls_alpha {
@@ -2635,7 +2864,9 @@ unsafe extern "system" fn main_wnd_proc(
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let mut handled = false;
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     handled = app.handle_key_down(wparam.0 as u32, lparam);
                 }
             });
@@ -2648,7 +2879,9 @@ unsafe extern "system" fn main_wnd_proc(
         WM_KEYUP | WM_SYSKEYUP => {
             if wparam.0 as u32 == VK_MENU.0 as u32 {
                 APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
+                    if let Ok(mut guard) = cell.try_borrow_mut()
+                        && let Some(app) = guard.as_mut()
+                    {
                         app.release_alt_speed();
                     }
                 });
@@ -2658,7 +2891,8 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_CHAR => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut()
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
                     && app.panel_edit_mode
                 {
                     let code = wparam.0 as u16;
@@ -2688,7 +2922,9 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_KILLFOCUS => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     app.release_alt_speed();
                 }
             });
@@ -2700,24 +2936,21 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_CLOSE => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(app) = guard.as_mut()
+                {
                     app.cancel.store(true, Ordering::Relaxed);
                     app.save_current_resume();
-                    let mut rc = RECT::default();
-                    unsafe {
-                        let _ = GetWindowRect(hwnd, &mut rc);
-                    }
-                    let wr = WindowRect {
-                        x: rc.left,
-                        y: rc.top,
-                        width: rc.right - rc.left,
-                        height: rc.bottom - rc.top,
-                    };
+                    // Not GetWindowRect: a minimised window reports an off-screen place.
+                    let now = normal_placement(hwnd);
                     if app.popup_mode {
-                        app.settings.popup_rect = Some(wr);
-                    } else if !app.fullscreen {
-                        app.settings.main_rect = Some(wr);
+                        app.settings.popup_rect = Some(to_window_rect(now.rcNormalPosition));
                     }
+                    let main = app.saved_placement.unwrap_or(now);
+                    app.settings.main_rect = Some(to_window_rect(main.rcNormalPosition));
+                    app.settings.main_maximized = main.showCmd == SW_SHOWMAXIMIZED.0 as u32
+                        || (main.showCmd == SW_SHOWMINIMIZED.0 as u32
+                            && main.flags.contains(WPF_RESTORETOMAXIMIZED));
                     app.persist_settings();
                     if let Some(ref mut mpv) = app.mpv {
                         mpv.shutdown();
@@ -2725,6 +2958,8 @@ unsafe extern "system" fn main_wnd_proc(
                     app.mpv.take();
                 }
             });
+            // DestroyWindow uninitialises COM on this thread, so release COM objects before it.
+            drop(APP.with(|cell| cell.try_borrow_mut().ok().and_then(|mut g| g.take())));
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
@@ -2752,6 +2987,9 @@ fn register_class(hinst: HINSTANCE, name: PCWSTR, proc_fn: WNDPROC, bg: HBRUSH, 
         lpfnWndProc: proc_fn,
         hInstance: hinst,
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
+        hIcon: unsafe {
+            LoadIconW(Some(hinst), PCWSTR(APP_ICON_ID as *const u16)).unwrap_or_default()
+        },
         hbrBackground: bg,
         lpszClassName: name,
         ..Default::default()
@@ -2806,7 +3044,10 @@ fn main() {
     let mut lib = Library::from_data(library::load_library());
     lib.now_playing.name = strings(lang).now_playing.to_string();
 
-    let (win_x, win_y, win_w, win_h) = if let Some(ref mr) = settings.main_rect {
+    let saved_rect = settings.main_rect.as_ref().filter(|r| is_usable_rect(r));
+    let start_maximized =
+        settings.main_maximized || (settings.main_rect.is_some() && saved_rect.is_none());
+    let (win_x, win_y, win_w, win_h) = if let Some(mr) = saved_rect {
         (
             mr.x,
             mr.y,
@@ -2829,14 +3070,14 @@ fn main() {
                 96,
             );
         }
-        (100, 80, r.right - r.left, r.bottom - r.top)
+        (100, 80, r.right - r.left, r.bottom)
     };
 
     let main_hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
             w!("VPlayerMain"),
-            w!("Player"),
+            w!("Sun Player"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             win_x,
             win_y,
@@ -2849,6 +3090,26 @@ fn main() {
         )
     }
     .expect("create main window");
+
+    // Windows 11 draws a grey line around every window and cuts its corners round. The picture
+    // should reach the edge, and a square corner is easier to grab.
+    // Older Windows rejects both attributes, which is harmless.
+    let no_border = DWMWA_COLOR_NONE;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            main_hwnd,
+            DWMWA_BORDER_COLOR,
+            (&no_border as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let square = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            main_hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&square as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+    }
 
     let (cw, ch) = get_client_size(main_hwnd);
     let video_hwnd = unsafe {
@@ -2912,7 +3173,14 @@ fn main() {
         DragAcceptFiles(panel_hwnd, true);
         DragAcceptFiles(overlay_hwnd, true);
         // Show and size main_hwnd + video_hwnd BEFORE initializing libmpv so vo=gpu-next gets valid dimensions!
-        let _ = ShowWindow(main_hwnd, SW_SHOW);
+        let _ = ShowWindow(
+            main_hwnd,
+            if start_maximized {
+                SW_SHOWMAXIMIZED
+            } else {
+                SW_SHOW
+            },
+        );
         let _ = UpdateWindow(main_hwnd);
     }
 
@@ -2941,8 +3209,7 @@ fn main() {
         current_kind: MediaKind::Video,
         paused: true,
         time_secs: 0.0,
-        last_drawn_sec: u64::MAX,
-        last_drawn_seek_px: -1,
+        last_time_draw: Instant::now(),
         duration_secs: 0.0,
         video_w: 0,
         video_h: 0,
@@ -2985,7 +3252,6 @@ fn main() {
         popup_mode: false,
         popup_on_top: PopupOnTop::WhilePlaying,
         fullscreen: false,
-        saved_main_rect: None,
         saved_placement: None,
         alt_held: false,
         alt_pre_speed: 1.0,
@@ -3001,6 +3267,7 @@ fn main() {
         animations_enabled: check_animations_enabled(),
         tracking_video_mouse: false,
         tracking_overlay_mouse: false,
+        last_pointer: cursor_pos(),
         pending_high_surrogate: None,
     };
 
@@ -3012,7 +3279,9 @@ fn main() {
 
     let cli_args: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     APP.with(|cell| {
-        if let Some(app) = cell.borrow_mut().as_mut() {
+        if let Ok(mut guard) = cell.try_borrow_mut()
+            && let Some(app) = guard.as_mut()
+        {
             if !cli_args.is_empty() {
                 app.open_paths(&cli_args);
             } else {
