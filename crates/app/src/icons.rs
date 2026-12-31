@@ -419,6 +419,29 @@ pub fn draw_icon(
                 w,
             );
         }
+        IconId::Minimize => draw_line(rt, brush, stroke, &xf, 6.0, 12.0, 18.0, 12.0, w),
+        IconId::Maximize => draw_poly(
+            factory,
+            rt,
+            brush,
+            stroke,
+            &xf,
+            &[(6.0, 6.0), (18.0, 6.0), (18.0, 18.0), (6.0, 18.0)],
+            true,
+            false,
+            w,
+        ),
+        IconId::Restore => {
+            for (pts, closed) in [
+                (
+                    &[(5.0, 9.0), (15.0, 9.0), (15.0, 19.0), (5.0, 19.0)][..],
+                    true,
+                ),
+                (&[(9.0, 5.0), (19.0, 5.0), (19.0, 15.0)][..], false),
+            ] {
+                draw_poly(factory, rt, brush, stroke, &xf, pts, closed, false, w);
+            }
+        }
         IconId::Popup => {
             // Exact r=2 outer frame from design/icons/popup.svg
             let Ok(geo) = (unsafe { factory.CreatePathGeometry() }) else {
