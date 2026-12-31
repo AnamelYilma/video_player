@@ -1,0 +1,8 @@
+# The exe starts on a PC without the Visual C++ package: the compiler's runtime is inside it.
+# The larger C library (ucrt) comes from Windows, which has it since Windows 10.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/NODEFAULTLIB:libucrt.lib",
+    "-C", "link-arg=/DEFAULTLIB:ucrt.lib",
+]
