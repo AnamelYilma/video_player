@@ -152,9 +152,12 @@ fn to_wide_null(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// One wake-up message at a time, so a burst of mpv events cannot flood the window queue.
+static WAKEUP_QUEUED: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "C" fn wakeup_proc(userdata: *mut c_void) {
     let hwnd = HWND(userdata);
-    if !hwnd.0.is_null() {
+    if !hwnd.0.is_null() && !WAKEUP_QUEUED.swap(true, Ordering::AcqRel) {
         let _ = unsafe { PostMessageW(Some(hwnd), WM_MPV_WAKEUP, WPARAM(0), LPARAM(0)) };
     }
 }
@@ -523,6 +526,7 @@ impl MpvPlayer {
     }
 
     pub fn poll_events(&mut self) -> Vec<MpvEventKind> {
+        WAKEUP_QUEUED.store(false, Ordering::Release);
         let mut out = Vec::new();
         loop {
             let ev_ptr = unsafe { (self.api.wait_event)(self.ctx, 0.0) };
