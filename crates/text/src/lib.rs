@@ -270,7 +270,12 @@ mod tests {
         let am = strings(Language::Amharic);
         let pairs = [
             (en.speed, am.speed, "Speed", "ፍጥነት"),
-            (en.audio_language, am.audio_language, "Audio language", "የድምፅ ቋንቋ"),
+            (
+                en.audio_language,
+                am.audio_language,
+                "Audio language",
+                "የድምፅ ቋንቋ",
+            ),
             (en.video_light, am.video_light, "Video light", "የቪዲዮ ብርሃን"),
             (en.subtitles, am.subtitles, "Subtitles", "የግርጌ ጽሑፍ"),
             (en.shuffle, am.shuffle, "Shuffle", "አደባልቅ"),
@@ -290,13 +295,43 @@ mod tests {
             (en.auto, am.auto, "Auto", "በራሱ"),
             (en.edit, am.edit, "Edit", "አስተካክል"),
             (en.done, am.done, "Done", "ጨርስ"),
-            (en.nothing_here_yet, am.nothing_here_yet, "Nothing here yet", "እስካሁን ምንም የለም"),
-            (en.or_drop_them_here, am.or_drop_them_here, "Or drop them here", "ወይም ወደዚህ ጎትት"),
-            (en.on_top_while_playing, am.on_top_while_playing, "On top while playing", "ሲጫወት ከላይ"),
-            (en.always_on_top, am.always_on_top, "Always on top", "ሁልጊዜ ከላይ"),
+            (
+                en.nothing_here_yet,
+                am.nothing_here_yet,
+                "Nothing here yet",
+                "እስካሁን ምንም የለም",
+            ),
+            (
+                en.or_drop_them_here,
+                am.or_drop_them_here,
+                "Or drop them here",
+                "ወይም ወደዚህ ጎትት",
+            ),
+            (
+                en.on_top_while_playing,
+                am.on_top_while_playing,
+                "On top while playing",
+                "ሲጫወት ከላይ",
+            ),
+            (
+                en.always_on_top,
+                am.always_on_top,
+                "Always on top",
+                "ሁልጊዜ ከላይ",
+            ),
             (en.never_on_top, am.never_on_top, "Never on top", "ከላይ አይሁን"),
-            (en.cannot_play, am.cannot_play, "This file cannot be played", "ይህን ፋይል ማጫወት አልተቻለም"),
-            (en.file_missing, am.file_missing, "This file is no longer there", "ፋይሉ ከቦታው የለም"),
+            (
+                en.cannot_play,
+                am.cannot_play,
+                "This file cannot be played",
+                "ይህን ፋይል ማጫወት አልተቻለም",
+            ),
+            (
+                en.file_missing,
+                am.file_missing,
+                "This file is no longer there",
+                "ፋይሉ ከቦታው የለም",
+            ),
         ];
         for (got_en, got_am, want_en, want_am) in pairs {
             assert_eq!(got_en, want_en);
@@ -316,7 +351,10 @@ mod tests {
         assert_eq!(font_family(Language::English), "Segoe UI Variable Text");
         assert_eq!(font_family(Language::Amharic), "Ebrima");
 
-        assert_eq!(popup_mode_label(en, PopupOnTop::WhilePlaying), "On top while playing");
+        assert_eq!(
+            popup_mode_label(en, PopupOnTop::WhilePlaying),
+            "On top while playing"
+        );
         assert_eq!(popup_mode_label(en, PopupOnTop::Always), "Always on top");
         assert_eq!(popup_mode_label(en, PopupOnTop::Never), "Never on top");
         assert_eq!(popup_mode_label(am, PopupOnTop::WhilePlaying), "ሲጫወት ከላይ");

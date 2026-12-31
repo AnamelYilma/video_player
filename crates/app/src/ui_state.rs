@@ -127,7 +127,12 @@ impl MainLayout {
         let fullscreen_btn = HitRect::new(group_x + group_pad + btn * 3.0, row_y, btn, btn);
 
         Self {
-            seek_rect: HitRect::new(side, seek_y - seek_hit_h * 0.5, (w - side * 2.0).max(1.0), seek_hit_h),
+            seek_rect: HitRect::new(
+                side,
+                seek_y - seek_hit_h * 0.5,
+                (w - side * 2.0).max(1.0),
+                seek_hit_h,
+            ),
             seek_y,
             seek_x1: side,
             seek_x2: (w - side).max(side + 1.0),
@@ -183,7 +188,12 @@ impl PopupLayout {
         let close_btn = HitRect::new(group_x + pad + mode_btn_w + btn, row_y, btn, btn);
 
         Self {
-            seek_rect: HitRect::new(side, seek_y - seek_hit_h * 0.5, (w - side * 2.0).max(1.0), seek_hit_h),
+            seek_rect: HitRect::new(
+                side,
+                seek_y - seek_hit_h * 0.5,
+                (w - side * 2.0).max(1.0),
+                seek_hit_h,
+            ),
             seek_y,
             seek_x1: side,
             seek_x2: (w - side).max(side + 1.0),

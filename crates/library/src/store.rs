@@ -46,7 +46,9 @@ pub fn library_path() -> PathBuf {
 /// Normalize a path into a case-insensitive key for deduplication and resume lookup.
 pub fn normalize_path_key(path: &Path) -> String {
     let raw = path.to_string_lossy();
-    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\") {
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{}", rest.replace('/', "\\")).to_lowercase();
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
         let bytes = rest.as_bytes();
         if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
             rest
@@ -72,7 +74,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 
     let mut tmp_name = path.as_os_str().to_os_string();
-    tmp_name.push(".tmp");
+    tmp_name.push(format!(".{}.tmp", std::process::id()));
     let tmp_path = PathBuf::from(tmp_name);
 
     {
@@ -81,11 +83,22 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.sync_all()?;
     }
 
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
+    let mut last_err = None;
+    for attempt in 0..4 {
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && attempt < 3 => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(e) => {
+                last_err = Some(e);
+                break;
+            }
+        }
     }
-    Ok(())
+    let _ = fs::remove_file(&tmp_path);
+    Err(last_err.unwrap_or_else(|| io::Error::other("rename failed")))
 }
 
 pub fn load_settings() -> Settings {

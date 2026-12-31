@@ -217,9 +217,7 @@ fn is_trailing_episode_num(tok: &str) -> bool {
     }
     // Match forms like "05v2"
     if let Some((num, ver)) = tok.split_once(['v', 'V']) {
-        return is_short_digits(num)
-            && !ver.is_empty()
-            && ver.bytes().all(|b| b.is_ascii_digit());
+        return is_short_digits(num) && !ver.is_empty() && ver.bytes().all(|b| b.is_ascii_digit());
     }
     false
 }
@@ -297,9 +295,7 @@ fn is_episode_marker(tok: &str, next: Option<&str>) -> bool {
         return true;
     }
     let lower = tok.to_ascii_lowercase();
-    if matches!(lower.as_str(), "ep" | "episode")
-        && next.is_some_and(is_trailing_episode_num)
-    {
+    if matches!(lower.as_str(), "ep" | "episode") && next.is_some_and(is_trailing_episode_num) {
         return true;
     }
     if is_separator_token(tok) && next.is_some_and(is_trailing_episode_num) {
@@ -420,6 +416,16 @@ fn lang_name(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Compare two language codes ignoring ISO-639-1 vs ISO-639-2 aliases (`en` == `eng`, `ko` == `kor`).
+pub fn lang_matches(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    matches!((lang_name(a), lang_name(b)), (Some(na), Some(nb)) if na == nb)
+}
+
 /// Format a friendly audio/subtitle track label, preferring a descriptive title.
 pub fn format_lang_label(code: Option<&str>, title: Option<&str>) -> String {
     if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
@@ -510,7 +516,10 @@ mod tests {
         assert_eq!(series_stem("Show Name EP03 [1080p].mkv"), "show name");
         assert_eq!(series_stem("Show Name Ep. 4.mkv"), "show name");
         assert_eq!(series_stem("Show Name Episode 12.mkv"), "show name");
-        assert_eq!(series_stem("[Group] Show Name - 05 [720p].mkv"), "show name");
+        assert_eq!(
+            series_stem("[Group] Show Name - 05 [720p].mkv"),
+            "show name"
+        );
         assert_eq!(series_stem("Show Name 05.mkv"), "show name");
         assert_eq!(series_stem("Spider-Man.S01E01.mkv"), "spider-man");
         assert_eq!(series_stem("Show S01 E02.mkv"), "show");
@@ -587,7 +596,10 @@ mod tests {
     fn display_name_and_hash() {
         assert_eq!(display_name(Path::new("C:/v/My Movie.mp4")), "My Movie");
         assert_eq!(display_name(Path::new("C:/v/አማርኛ ፊልም.mkv")), "አማርኛ ፊልም");
-        assert_eq!(display_name(Path::new("C:/v/한국어 영화.mp4")), "한국어 영화");
+        assert_eq!(
+            display_name(Path::new("C:/v/한국어 영화.mp4")),
+            "한국어 영화"
+        );
 
         let h1 = path_hash_hex(Path::new("C:\\Videos\\Movie.MP4"));
         let h2 = path_hash_hex(Path::new("c:/videos/movie.mp4"));

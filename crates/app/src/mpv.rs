@@ -2,6 +2,7 @@ use contracts::{AppError, TrackInfo};
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{FreeLibrary, HMODULE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -57,7 +58,8 @@ type MpvInitializeFn = unsafe extern "C" fn(*mut MpvHandle) -> c_int;
 type MpvTerminateDestroyFn = unsafe extern "C" fn(*mut MpvHandle);
 type MpvSetOptionStringFn =
     unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int;
-type MpvSetOptionFn = unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int;
+type MpvSetOptionFn =
+    unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int;
 type MpvCommandFn = unsafe extern "C" fn(*mut MpvHandle, *const *const c_char) -> c_int;
 type MpvSetPropertyStringFn =
     unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int;
@@ -93,8 +95,12 @@ struct MpvApi {
 }
 
 unsafe fn sym<T: Copy>(module: HMODULE, name: &CStr) -> Result<T, AppError> {
-    let proc = unsafe { GetProcAddress(module, PCSTR(name.as_ptr().cast())) }
-        .ok_or_else(|| AppError::new(format!("missing libmpv symbol: {}", name.to_string_lossy())))?;
+    #[cfg(not(target_arch = "x86_64"))]
+    compile_error!("libmpv dynamic loader expects x86_64 Windows ABI");
+    let proc = unsafe { GetProcAddress(module, PCSTR(name.as_ptr().cast())) }.ok_or_else(|| {
+        AppError::new(format!("missing libmpv symbol: {}", name.to_string_lossy()))
+    })?;
+    // SAFETY: On x86_64 Windows, `extern "system"` and `extern "C"` share the same ABI.
     Ok(unsafe { std::mem::transmute_copy(&proc) })
 }
 
@@ -158,7 +164,7 @@ pub enum MpvEventKind {
     StartFile,
     FileLoaded,
     EndOfFile,
-    LoadError(c_int),
+    LoadError,
     VideoReconfig,
     PlaybackRestart,
     TimePos(f64),
@@ -167,8 +173,8 @@ pub enum MpvEventKind {
     EofReached(bool),
     VideoDims(i64, i64),
     TrackListChanged,
-    Aid(Option<i64>),
-    Sid(Option<i64>),
+    AidChanged,
+    SidChanged,
     Shutdown,
 }
 
@@ -177,6 +183,7 @@ pub struct MpvPlayer {
     api: MpvApi,
     ctx: *mut MpvHandle,
     dll_path: PathBuf,
+    initialized: bool,
     last_dwidth: i64,
     last_dheight: i64,
 }
@@ -205,6 +212,7 @@ impl MpvPlayer {
             api,
             ctx,
             dll_path,
+            initialized: false,
             last_dwidth: 0,
             last_dheight: 0,
         };
@@ -222,11 +230,15 @@ impl MpvPlayer {
         let opts = [
             ("vo", "gpu-next"),
             ("gpu-context", "d3d11"),
-            ("d3d11-output-mode", "composition"),
+            ("d3d11-output-mode", "window"),
             ("hwdec", "auto-safe"),
             ("keep-open", "yes"),
             ("idle", "yes"),
+            ("load-scripts", "no"), // Zero Lua script bloat/startup delay (PRF-1, PRF-4).
+            ("ytdl", "no"),
+            ("input-media-keys", "no"), // PRD §6: owner rejected media keys.
             ("audio-pitch-correction", "yes"),
+            ("volume-max", "200"), // PLY-4: up to 200%.
             ("osc", "no"),
             ("osd-level", "0"),
             ("input-default-bindings", "no"),
@@ -235,12 +247,13 @@ impl MpvPlayer {
             ("cursor-autohide", "no"),
             ("sub-auto", "no"), // We run our own non-blocking one-shot sidecar scan (LNG-4).
             ("sub-ass-override", "no"),
+            ("sub-scale-by-window", "no"), // Exact pixel sizing from DESIGN.md §4.
             ("sub-font", "Segoe UI Variable Text"),
             ("sub-back-color", "#9E000000"),
             ("sub-border-style", "opaque-box"),
             ("sub-border-size", "4"),
             ("sub-margin-y", "32"),
-            ("sub-font-size", "34"),
+            ("sub-font-size", "28"),
             ("background-color", "#000000"),
             ("force-window", "yes"),
         ];
@@ -253,6 +266,7 @@ impl MpvPlayer {
             let msg = player.err_string(status);
             return Err(AppError::new(format!("mpv_initialize failed: {msg}")));
         }
+        player.initialized = true;
 
         unsafe {
             (player.api.set_wakeup_callback)(player.ctx, Some(wakeup_proc), notify_hwnd.0);
@@ -275,8 +289,6 @@ impl MpvPlayer {
             }
         }
 
-        player.last_dwidth = 0;
-        player.last_dheight = 0;
         Ok(player)
     }
 
@@ -378,25 +390,26 @@ impl MpvPlayer {
         if st >= 0 { Some(val) } else { None }
     }
 
-    pub fn command(&self, args: &[&str]) {
+    pub fn command(&self, args: &[&str]) -> bool {
         let cargs: Vec<CString> = match args.iter().map(|s| CString::new(*s)).collect() {
             Ok(v) => v,
-            Err(_) => return,
+            Err(_) => return false,
         };
         let mut ptrs: Vec<*const c_char> = cargs.iter().map(|c| c.as_ptr()).collect();
         ptrs.push(ptr::null());
-        unsafe { (self.api.command)(self.ctx, ptrs.as_ptr()) };
+        unsafe { (self.api.command)(self.ctx, ptrs.as_ptr()) >= 0 }
     }
 
-    pub fn load_file(&self, path: &Path, start_secs: f64) {
+    pub fn load_file(&self, path: &Path, start_secs: f64) -> bool {
         let path_str = path.to_string_lossy();
-        if start_secs > 1.0 {
+        let ok = if start_secs > 1.0 {
             let opt = format!("start={start_secs:.3}");
-            self.command(&["loadfile", &path_str, "replace", "-1", &opt]);
+            self.command(&["loadfile", &path_str, "replace", "-1", &opt])
         } else {
-            self.command(&["loadfile", &path_str, "replace"]);
-        }
+            self.command(&["loadfile", &path_str, "replace"])
+        };
         self.set_prop_flag("pause", false);
+        ok
     }
 
     pub fn stop(&self) {
@@ -437,7 +450,6 @@ impl MpvPlayer {
     /// Video light 100%..=200%. 100% resets both gamma and brightness to 0.
     pub fn set_video_light(&self, percent: i32) {
         let p = (percent.clamp(100, 200) - 100) as f64;
-        // Lift shadows naturally via gamma plus a gentle brightness lift.
         self.set_prop_f64("gamma", p * 0.45);
         self.set_prop_f64("brightness", p * 0.14);
     }
@@ -448,6 +460,10 @@ impl MpvPlayer {
 
     pub fn set_sub_font_size(&self, size_px: f64) {
         self.set_prop_f64("sub-font-size", size_px.max(14.0));
+    }
+
+    pub fn set_sub_visible(&self, visible: bool) {
+        self.set_prop_flag("sub-visibility", visible);
     }
 
     pub fn set_audio_track(&self, id: i64) {
@@ -527,7 +543,7 @@ impl MpvPlayer {
                         if ef.reason == MPV_END_FILE_REASON_EOF {
                             out.push(MpvEventKind::EndOfFile);
                         } else if ef.reason == MPV_END_FILE_REASON_ERROR {
-                            out.push(MpvEventKind::LoadError(ef.error));
+                            out.push(MpvEventKind::LoadError);
                         }
                     }
                 }
@@ -575,24 +591,8 @@ impl MpvPlayer {
                             }
                         }
                         7 => out.push(MpvEventKind::TrackListChanged),
-                        8 if prop.format == MPV_FORMAT_STRING => {
-                            let cstr = unsafe { *(prop.data as *const *const c_char) };
-                            let aid = if cstr.is_null() {
-                                None
-                            } else {
-                                unsafe { CStr::from_ptr(cstr) }.to_str().ok().and_then(|s| s.parse().ok())
-                            };
-                            out.push(MpvEventKind::Aid(aid));
-                        }
-                        9 if prop.format == MPV_FORMAT_STRING => {
-                            let cstr = unsafe { *(prop.data as *const *const c_char) };
-                            let sid = if cstr.is_null() {
-                                None
-                            } else {
-                                unsafe { CStr::from_ptr(cstr) }.to_str().ok().and_then(|s| s.parse().ok())
-                            };
-                            out.push(MpvEventKind::Sid(sid));
-                        }
+                        8 => out.push(MpvEventKind::AidChanged),
+                        9 => out.push(MpvEventKind::SidChanged),
                         _ => {}
                     }
                 }
@@ -601,12 +601,31 @@ impl MpvPlayer {
         }
         out
     }
+
+    pub fn shutdown(&mut self) {
+        if self.initialized {
+            unsafe {
+                (self.api.set_wakeup_callback)(self.ctx, None, ptr::null_mut());
+            }
+            self.command(&["quit"]);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+            while std::time::Instant::now() < deadline {
+                let ev = unsafe { (self.api.wait_event)(self.ctx, 0.05) };
+                if !ev.is_null() && unsafe { (*ev).event_id } == MPV_EVENT_SHUTDOWN {
+                    break;
+                }
+            }
+            self.initialized = false;
+        }
+    }
 }
 
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
         unsafe {
-            (self.api.set_wakeup_callback)(self.ctx, None, ptr::null_mut());
+            if self.initialized {
+                (self.api.set_wakeup_callback)(self.ctx, None, ptr::null_mut());
+            }
             (self.api.terminate_destroy)(self.ctx);
             let _ = FreeLibrary(self.module);
         }
@@ -614,16 +633,25 @@ impl Drop for MpvPlayer {
 }
 
 /// Generates a single 208x117 PNG thumbnail at 10% of the video using a short-lived headless libmpv.
-/// Intended to run on a lowest-priority background thread after main playback starts.
-pub fn generate_thumbnail(dll_path: &Path, media_path: &Path, out_png: &Path) -> bool {
-    if out_png.is_file() {
-        return true;
+/// Checks `cancel` during decoding and before renaming so shutdown is instant.
+pub fn generate_thumbnail(
+    dll_path: &Path,
+    media_path: &Path,
+    out_png: &Path,
+    cancel: &AtomicBool,
+) -> bool {
+    if cancel.load(Ordering::Relaxed) || out_png.is_file() {
+        return out_png.is_file();
     }
     let Some(parent) = out_png.parent() else {
         return false;
     };
     let _ = std::fs::create_dir_all(parent);
-    let tmp_dir = parent.join(format!("_tmp_{}", util::path_hash_hex(media_path)));
+    let tmp_dir = parent.join(format!(
+        "_tmp_{}_{}",
+        std::process::id(),
+        util::path_hash_hex(media_path)
+    ));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     if std::fs::create_dir_all(&tmp_dir).is_err() {
         return false;
@@ -646,6 +674,8 @@ pub fn generate_thumbnail(dll_path: &Path, media_path: &Path, out_png: &Path) ->
             let opts = [
                 ("ao", "null"),
                 ("sub", "no"),
+                ("load-scripts", "no"),
+                ("ytdl", "no"),
                 ("osd-level", "0"),
                 ("vo", "image"),
                 ("vo-image-format", "png"),
@@ -674,7 +704,10 @@ pub fn generate_thumbnail(dll_path: &Path, media_path: &Path, out_png: &Path) ->
             }
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
             while std::time::Instant::now() < deadline {
-                let ev_ptr = unsafe { (api.wait_event)(ctx, 0.25) };
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let ev_ptr = unsafe { (api.wait_event)(ctx, 0.2) };
                 if !ev_ptr.is_null() {
                     let id = unsafe { (*ev_ptr).event_id };
                     if id == MPV_EVENT_END_FILE || id == MPV_EVENT_SHUTDOWN {
@@ -683,10 +716,12 @@ pub fn generate_thumbnail(dll_path: &Path, media_path: &Path, out_png: &Path) ->
                 }
             }
             unsafe { (api.terminate_destroy)(ctx) };
+            if cancel.load(Ordering::Relaxed) {
+                return false;
+            }
             let produced = tmp_dir.join("00000001.png");
             if produced.is_file() {
-                let _ = std::fs::rename(&produced, out_png);
-                out_png.is_file()
+                std::fs::rename(&produced, out_png).is_ok()
             } else {
                 false
             }

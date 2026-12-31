@@ -12,54 +12,57 @@ use contracts::{
     metrics,
 };
 use d2d::{D2DContext, LayeredSurface, PanelSurface};
-use library::{Library, find_sidecar_subtitles};
+use library::{Library, find_sidecar_subtitles, normalize_path_key};
 use mpv::{MpvEventKind, MpvPlayer, WM_MPV_WAKEUP};
 use render::{PanelRenderState, RenderState, render_overlay, render_side_panel};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 use text::{Strings, detect_windows_language, popup_mode_label, strings};
-use ui_state::{ControlId, HitZone, MorePage, PanelHit, panel_width_px};
+use ui_state::{ControlId, HitRect, HitZone, MorePage, PanelHit, panel_width_px};
 use util::{
     aspect_locked_size, detect_media_kind, display_name, format_light, format_speed, format_time,
-    format_volume, step_speed, toggle_z_speed,
+    format_volume, lang_matches, step_speed, toggle_z_speed,
 };
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateSolidBrush, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, GetMonitorInfoW, ScreenToClient,
+    ClientToScreen, CreateSolidBrush, GetMonitorInfoW, HBRUSH, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromWindow, UpdateWindow, ValidateRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
 };
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
+    SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
     VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F4, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT,
     VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW,
-    GetWindowPlacement, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW,
-    KillTimer, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SPI_GETCLIENTAREAANIMATION, SendMessageW, SetCursor,
-    SetTimer, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, WINDOWPLACEMENT, WM_APP, WM_CHAR, WM_CLOSE,
-    WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_NCLBUTTONDOWN, WM_PAINT, WM_SIZE, WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
-    WNDCLASSEXW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE, GetClientRect,
+    GetCursorPos, GetMessageW, GetParent, GetWindowPlacement, GetWindowRect, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW,
+    MINMAXINFO, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETCLIENTAREAANIMATION,
+    SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SendMessageW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPlacement,
+    SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    WINDOWPLACEMENT, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO,
+    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
+    WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, w};
 
@@ -69,6 +72,8 @@ const WM_VIDEO_MOUSE: u32 = WM_APP + 45;
 const WM_VIDEO_WHEEL: u32 = WM_APP + 46;
 const WM_VIDEO_DBLCLK: u32 = WM_APP + 47;
 const WM_VIDEO_LEAVE: u32 = WM_APP + 48;
+const WM_DROPFILES_MSG: u32 = 0x0233;
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 const TIMER_HIDE_CONTROLS: usize = 1;
 const TIMER_FADE_TICK: usize = 2;
@@ -79,12 +84,9 @@ const TIMER_OPENING_GRACE: usize = 6;
 const TIMER_SAVE_RESUME: usize = 7;
 
 const WMSZ_LEFT: usize = 1;
-const WMSZ_RIGHT: usize = 2;
 const WMSZ_TOP: usize = 3;
 const WMSZ_BOTTOM: usize = 6;
 const SIZE_MINIMIZED: usize = 1;
-
-const WM_MOUSELEAVE: u32 = 0x02A3;
 
 struct App {
     main_hwnd: HWND,
@@ -106,14 +108,20 @@ struct App {
     current_kind: MediaKind,
     paused: bool,
     time_secs: f64,
+    last_drawn_sec: u64,
+    last_drawn_seek_px: i32,
     duration_secs: f64,
     video_w: i64,
     video_h: i64,
     audio_tracks: Vec<TrackInfo>,
     sub_tracks: Vec<TrackInfo>,
+    file_loaded: bool,
     applied_preferred_audio: bool,
     subs_scan_done: bool,
+    pending_sidecar_subs: Vec<PathBuf>,
+    eof_handled: bool,
     playback_started_for_thumbs: bool,
+    resume_dirty: bool,
     error: Option<(ErrorKind, String)>,
 
     // UI state
@@ -132,6 +140,8 @@ struct App {
     more_open: bool,
     more_page: MorePage,
     more_scroll: f32,
+    more_max_scroll: f32,
+    more_menu_rect: Option<HitRect>,
     hover_view_open: bool,
     panel_open: bool,
     panel_picker_open: bool,
@@ -139,6 +149,7 @@ struct App {
     panel_edit_mode: bool,
     panel_edit_name: String,
     panel_scroll: f32,
+    panel_max_scroll: f32,
     panel_hover: Option<PanelHit>,
 
     // Mode state
@@ -151,13 +162,13 @@ struct App {
     // Alt-hold speed
     alt_held: bool,
     alt_pre_speed: f64,
-    alt_cancelled: bool,
 
     // Hit maps
     overlay_hits: Vec<HitZone<ControlId>>,
     panel_hits: Vec<HitZone<PanelHit>>,
 
-    // Async channels
+    // Async channels & cancellation
+    cancel: Arc<AtomicBool>,
     subs_tx: Sender<(PathBuf, Vec<PathBuf>)>,
     subs_rx: Receiver<(PathBuf, Vec<PathBuf>)>,
     thumb_tx: Sender<PathBuf>,
@@ -165,7 +176,9 @@ struct App {
     thumbs_queued: HashSet<PathBuf>,
     thumb_worker_busy: bool,
     animations_enabled: bool,
-    tracking_mouse: bool,
+    tracking_video_mouse: bool,
+    tracking_overlay_mouse: bool,
+    pending_high_surrogate: Option<u16>,
 }
 
 thread_local! {
@@ -185,7 +198,7 @@ fn check_animations_enabled() -> bool {
     enabled != 0
 }
 
-fn set_cursor_arrow(show: bool) {
+fn set_cursor_visible(show: bool) {
     unsafe {
         if show {
             if let Ok(c) = LoadCursorW(None, IDC_ARROW) {
@@ -199,8 +212,74 @@ fn set_cursor_arrow(show: bool) {
 
 fn get_client_size(hwnd: HWND) -> (i32, i32) {
     let mut rc = RECT::default();
-    unsafe { let _ = GetClientRect(hwnd, &mut rc); }
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rc);
+    }
     ((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1))
+}
+
+fn cursor_inside_window(hwnd: HWND) -> bool {
+    let mut pt = POINT::default();
+    let mut rc = RECT::default();
+    unsafe {
+        if GetCursorPos(&mut pt).is_err() || GetWindowRect(hwnd, &mut rc).is_err() {
+            return false;
+        }
+    }
+    pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom
+}
+
+fn begin_popup_drag(main_hwnd: HWND) {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+        let _ = ReleaseCapture();
+        let lp = ((pt.y as u16 as usize) << 16) | (pt.x as u16 as usize);
+        let _ = SendMessageW(
+            main_hwnd,
+            WM_NCLBUTTONDOWN,
+            Some(WPARAM(HTCAPTION as usize)),
+            Some(LPARAM(lp as isize)),
+        );
+    }
+}
+
+fn handle_drop_hdrop(hdrop: HDROP) {
+    let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
+    let mut paths = Vec::new();
+    for i in 0..count {
+        let len = unsafe { DragQueryFileW(hdrop, i, None) };
+        if len > 0 {
+            let mut buf = vec![0u16; len as usize + 1];
+            unsafe {
+                DragQueryFileW(hdrop, i, Some(&mut buf));
+            }
+            paths.push(PathBuf::from(String::from_utf16_lossy(
+                &buf[..len as usize],
+            )));
+        }
+    }
+    unsafe {
+        DragFinish(hdrop);
+    }
+    if paths.is_empty() {
+        return;
+    }
+    APP.with(|cell| {
+        if let Some(app) = cell.borrow_mut().as_mut() {
+            app.open_paths(&paths);
+        }
+    });
+}
+
+fn wheel_delta(wparam: WPARAM) -> i16 {
+    ((wparam.0 >> 16) as u16) as i16
+}
+
+fn mouse_xy(lparam: LPARAM) -> (f32, f32) {
+    let x = (lparam.0 & 0xFFFF) as i16 as f32;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+    (x, y)
 }
 
 impl App {
@@ -225,14 +304,34 @@ impl App {
         }
     }
 
-    fn active_playlist_ref(&self) -> &contracts::Playlist {
-        self.lib.active_playlist()
-    }
-
     fn is_empty_state(&self) -> bool {
         self.playing_path.is_none()
             && self.error.is_none()
             && self.lib.active_playlist().items.is_empty()
+    }
+
+    fn scroll_panel_to_current(&mut self) {
+        let Some(cur) = self.lib.current_index else {
+            return;
+        };
+        let s = self.scale();
+        let (_, ph) = get_client_size(self.panel_hwnd);
+        let list_h = (ph as f32 - (metrics::PANEL_HEADER_H + metrics::PANEL_FOOTER_H) * s).max(1.0);
+        let mut y = 0.0_f32;
+        let mut cur_h = metrics::PANEL_ITEM_VIDEO_H * s;
+        for (i, item) in self.lib.active_playlist().items.iter().enumerate() {
+            let rh = if item.kind == MediaKind::Video {
+                metrics::PANEL_ITEM_VIDEO_H * s
+            } else {
+                metrics::PANEL_ITEM_MUSIC_H * s
+            };
+            if i == cur {
+                cur_h = rh;
+                break;
+            }
+            y += rh;
+        }
+        self.panel_scroll = (y - (list_h - cur_h) * 0.5).max(0.0);
     }
 
     fn sync_child_windows(&mut self) {
@@ -240,16 +339,14 @@ impl App {
         let s = self.scale();
         let show_panel = self.panel_open && !self.popup_mode;
         let overlay_panel = self.is_panel_overlay();
-        let panel_w = if show_panel {
-            panel_width_px(w, s)
-        } else {
-            0
-        };
+        let panel_w = if show_panel { panel_width_px(w, s) } else { 0 };
         let video_w = if show_panel && !overlay_panel {
             (w - panel_w).max(1)
         } else {
             w
         };
+        // Shrink overlay width whenever panel is open so overlay never steals clicks from panel (<800 wide).
+        let overlay_w = if show_panel { (w - panel_w).max(1) } else { w };
 
         unsafe {
             let _ = SetWindowPos(
@@ -274,36 +371,65 @@ impl App {
                 if let Some(ref ps) = self.panel_surf {
                     ps.resize(panel_w as u32, h as u32);
                 } else {
-                    self.panel_surf =
-                        PanelSurface::new(&self.d2d.factory, self.panel_hwnd, panel_w as u32, h as u32).ok();
+                    self.panel_surf = PanelSurface::new(
+                        &self.d2d.factory,
+                        self.panel_hwnd,
+                        panel_w as u32,
+                        h as u32,
+                    )
+                    .ok();
                 }
             } else {
                 let _ = ShowWindow(self.panel_hwnd, SW_HIDE);
                 if let Some(ref mut ps) = self.panel_surf {
-                    ps.clear_thumbs(); // LST-11: release thumbnails when panel closes.
+                    ps.clear_thumbs();
                 }
             }
         }
 
-        // Resize overlay to video area (or full window if no side panel beside video).
-        let _ = self.overlay_surf.resize(&self.d2d.factory, video_w, h);
+        let _ = self.overlay_surf.resize(overlay_w, h);
         self.update_sub_scale(h);
         self.render_all();
+    }
+
+    fn reposition_overlay(&self) {
+        if !self.needs_overlay_visible() || self.minimized {
+            return;
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe {
+            let _ = ClientToScreen(self.video_hwnd, &mut pt);
+            let _ = SetWindowPos(
+                self.overlay_hwnd,
+                None,
+                pt.x,
+                pt.y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
     }
 
     fn update_sub_scale(&self, video_h_px: i32) {
         if let Some(ref mpv) = self.mpv {
             let s = self.scale();
-            // DESIGN.md §4: 3.9% of video height, never under 14 logical units.
             let min_px = 14.0 * s;
             let px = ((video_h_px as f32) * 0.039).max(min_px);
-            mpv.set_sub_font_size(px as f64 * 1.25); // libmpv font scale adjustment
+            mpv.set_sub_font_size(px as f64);
             let margin = if self.controls_visible && self.controls_alpha > 0.05 {
                 (92.0 * s).round() as i64
             } else {
                 (32.0 * s).round() as i64
             };
             mpv.set_sub_margin_y(margin);
+            // Hide subtitles when an open More menu overlaps the subtitle area (DESIGN.md §11).
+            let sub_top = video_h_px as f32 - margin as f32 - px * 1.4;
+            let overlaps = self.more_open
+                && self.more_menu_rect.is_some_and(|r| {
+                    r.y + r.h >= sub_top && r.x < (get_client_size(self.video_hwnd).0 as f32 * 0.72)
+                });
+            mpv.set_sub_visible(!overlaps);
         }
     }
 
@@ -312,7 +438,7 @@ impl App {
             || (self.toast_text.is_some() && self.toast_alpha > 0.01)
             || self.error.is_some()
             || self.is_empty_state()
-            || self.current_kind == MediaKind::Music
+            || (self.current_kind == MediaKind::Music && self.playing_path.is_some())
     }
 
     fn render_all(&mut self) {
@@ -326,23 +452,40 @@ impl App {
     }
 
     fn render_overlay_now(&mut self) {
+        if self.minimized {
+            return;
+        }
         if !self.needs_overlay_visible() {
-            unsafe { let _ = ShowWindow(self.overlay_hwnd, SW_HIDE); }
+            unsafe {
+                let _ = ShowWindow(self.overlay_hwnd, SW_HIDE);
+            }
             return;
         }
 
-        let (vw, vh) = get_client_size(self.video_hwnd);
-        let _ = self.overlay_surf.resize(&self.d2d.factory, vw, vh);
+        let (cw, ch) = get_client_size(self.main_hwnd);
+        let show_panel = self.panel_open && !self.popup_mode;
+        let ow = if show_panel {
+            (cw - panel_width_px(cw, self.scale())).max(1)
+        } else {
+            cw
+        };
+        let _ = self.overlay_surf.resize(ow, ch);
         let mut pt = POINT { x: 0, y: 0 };
-        unsafe { let _ = ClientToScreen(self.video_hwnd, &mut pt); }
+        unsafe {
+            let _ = ClientToScreen(self.video_hwnd, &mut pt);
+        }
 
         let song_title = self
             .playing_path
             .as_deref()
             .map(display_name)
             .unwrap_or_default();
-        let active_pl = self.lib.active_playlist().clone();
         let error_ref = self.error.as_ref().map(|(k, n)| (*k, n.as_str()));
+        let hover_pl = if self.hover_view_open {
+            Some(self.lib.active_playlist())
+        } else {
+            None
+        };
 
         let state = RenderState {
             lang: self.lang,
@@ -366,38 +509,41 @@ impl App {
             more_scroll: self.more_scroll,
             hover_view_open: self.hover_view_open,
             panel_open: self.panel_open,
-            panel_overlay: self.is_panel_overlay(),
             toast_text: self.toast_text.as_deref(),
             toast_alpha: self.toast_alpha,
             error: error_ref,
             empty_state: self.is_empty_state(),
             audio_tracks: &self.audio_tracks,
             sub_tracks: &self.sub_tracks,
-            active_playlist: &active_pl,
+            hover_playlist: hover_pl,
             current_index: self.lib.current_index,
-            playing_path: self.playing_path.as_deref(),
         };
 
         self.overlay_surf.begin_draw();
         let rt = self.overlay_surf.render_target();
-        render_overlay(
+        let (max_scroll, menu_rect) = render_overlay(
             &self.d2d,
             &rt,
-            vw as f32,
-            vh as f32,
+            &self.overlay_surf.brush,
+            ow as f32,
+            ch as f32,
             &state,
             &mut self.overlay_hits,
         );
         let _ = self.overlay_surf.end_draw();
+        self.more_max_scroll = max_scroll;
+        self.more_scroll = self.more_scroll.clamp(0.0, max_scroll);
+        self.more_menu_rect = menu_rect;
 
         unsafe {
             let _ = ShowWindow(self.overlay_hwnd, SW_SHOWNOACTIVATE);
         }
-        self.overlay_surf.present(self.overlay_hwnd, pt.x, pt.y, 255);
+        self.overlay_surf
+            .present(self.overlay_hwnd, pt.x, pt.y, 255);
     }
 
     fn render_panel_now(&mut self) {
-        if !self.panel_open || self.popup_mode {
+        if self.minimized || !self.panel_open || self.popup_mode {
             return;
         }
         let (pw, ph) = get_client_size(self.panel_hwnd);
@@ -438,14 +584,26 @@ impl App {
             progress_fn: &prog_fn,
             playing_path: self.playing_path.as_deref(),
         };
-        render_side_panel(&self.d2d, &mut ps, pw as f32, ph as f32, &st, &mut self.panel_hits);
+        let max_scroll = render_side_panel(
+            &self.d2d,
+            &mut ps,
+            pw as f32,
+            ph as f32,
+            &st,
+            &mut self.panel_hits,
+        );
+        self.panel_max_scroll = max_scroll;
+        self.panel_scroll = self.panel_scroll.clamp(0.0, max_scroll);
         self.panel_surf = Some(ps);
     }
 
     fn show_controls(&mut self) {
         self.reset_hide_timer();
-        set_cursor_arrow(true);
-        if self.controls_visible && (self.controls_alpha - 1.0).abs() < 0.01 && self.fade_target >= 1.0 {
+        set_cursor_visible(true);
+        if self.controls_visible
+            && (self.controls_alpha - 1.0).abs() < 0.01
+            && self.fade_target >= 1.0
+        {
             return;
         }
         self.controls_visible = true;
@@ -453,7 +611,9 @@ impl App {
             self.fade_from = self.controls_alpha;
             self.fade_target = 1.0;
             self.fade_start = Instant::now();
-            unsafe { SetTimer(Some(self.main_hwnd), TIMER_FADE_TICK, 16, None); }
+            unsafe {
+                SetTimer(Some(self.main_hwnd), TIMER_FADE_TICK, 16, None);
+            }
         } else {
             self.controls_alpha = 1.0;
             self.fade_target = 1.0;
@@ -467,12 +627,14 @@ impl App {
         if self.more_open || self.hover_view_open || self.seeking_drag {
             return;
         }
-        set_cursor_arrow(false);
+        set_cursor_visible(false);
         if self.animations_enabled {
             self.fade_from = self.controls_alpha;
             self.fade_target = 0.0;
             self.fade_start = Instant::now();
-            unsafe { SetTimer(Some(self.main_hwnd), TIMER_FADE_TICK, 16, None); }
+            unsafe {
+                SetTimer(Some(self.main_hwnd), TIMER_FADE_TICK, 16, None);
+            }
         } else {
             self.controls_alpha = 0.0;
             self.fade_target = 0.0;
@@ -537,7 +699,11 @@ impl App {
         unsafe {
             let _ = SetWindowPos(
                 self.main_hwnd,
-                Some(if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+                Some(if topmost {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                }),
                 0,
                 0,
                 0,
@@ -548,11 +714,15 @@ impl App {
     }
 
     fn save_current_resume(&mut self) {
+        if self.eof_handled {
+            return;
+        }
         if let Some(ref p) = self.playing_path
             && self.duration_secs > 0.0
         {
             self.lib.mark_resume(p, self.time_secs, self.duration_secs);
             let _ = library::save_library(&self.lib.to_data());
+            self.resume_dirty = false;
         }
     }
 
@@ -560,10 +730,31 @@ impl App {
         let _ = library::save_settings(&self.settings);
     }
 
+    fn open_paths(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        if paths.len() == 1 {
+            self.open_path(&paths[0], false);
+            return;
+        }
+        // Multiple explicitly chosen files: show ONLY those files (LST-2).
+        self.lib.open_file(&paths[0], false);
+        let pid = self.lib.active_playlist_id.clone();
+        self.lib.add_files(&pid, &paths[1..]);
+        self.play_item_at(0, &paths[0]);
+    }
+
     fn open_path(&mut self, path: &Path, from_playlist_click: bool) {
         if path.is_dir() {
             self.lib.open_folder(path);
-            if let Some(first) = self.lib.active_playlist().items.first().map(|i| i.path.clone()) {
+            if let Some(first) = self
+                .lib
+                .active_playlist()
+                .items
+                .first()
+                .map(|i| i.path.clone())
+            {
                 self.play_item_at(0, &first);
             } else {
                 self.playing_path = None;
@@ -576,12 +767,13 @@ impl App {
         if !from_playlist_click {
             self.lib.open_file(path, self.settings.auto_playlist);
         }
+        let target_key = normalize_path_key(path);
         let idx = self
             .lib
             .active_playlist()
             .items
             .iter()
-            .position(|it| it.path == path)
+            .position(|it| normalize_path_key(&it.path) == target_key)
             .unwrap_or(0);
         self.play_item_at(idx, path);
     }
@@ -591,18 +783,26 @@ impl App {
         self.lib.set_current_index(Some(idx));
         self.audio_tracks.clear();
         self.sub_tracks.clear();
+        self.file_loaded = false;
         self.applied_preferred_audio = false;
         self.subs_scan_done = false;
+        self.pending_sidecar_subs.clear();
+        self.eof_handled = false;
         self.time_secs = 0.0;
+        self.last_drawn_sec = u64::MAX;
+        self.last_drawn_seek_px = -1;
         self.duration_secs = 0.0;
         self.paused = false;
+        self.resume_dirty = false;
         self.error = None;
         self.playing_path = Some(path.to_path_buf());
         self.current_kind = detect_media_kind(path).unwrap_or(MediaKind::Video);
 
         let title = display_name(path);
         let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-        unsafe { let _ = SetWindowTextW(self.main_hwnd, PCWSTR(wide.as_ptr())); }
+        unsafe {
+            let _ = SetWindowTextW(self.main_hwnd, PCWSTR(wide.as_ptr()));
+        }
 
         if !path.exists() {
             self.error = Some((ErrorKind::Missing, title));
@@ -619,10 +819,13 @@ impl App {
             mpv.set_volume(self.settings.volume);
             mpv.set_muted(self.settings.muted);
             mpv.set_video_light(self.settings.video_light);
-            mpv.load_file(path, resume);
+            if !mpv.load_file(path, resume) {
+                self.error = Some((ErrorKind::CannotPlay, title));
+                self.render_all();
+                return;
+            }
         }
 
-        // DESIGN.md §11: Opening a file — nothing shown for the first second.
         self.controls_visible = false;
         self.controls_alpha = 0.0;
         unsafe {
@@ -639,12 +842,18 @@ impl App {
         let p_clone = path.to_path_buf();
         let tx = self.subs_tx.clone();
         let notify = self.main_hwnd.0 as usize;
+        let cancel = self.cancel.clone();
         std::thread::spawn(move || {
             let found = find_sidecar_subtitles(&p_clone);
-            if !found.is_empty() {
+            if !found.is_empty() && !cancel.load(Ordering::Relaxed) {
                 let _ = tx.send((p_clone, found));
                 let _ = unsafe {
-                    PostMessageW(Some(HWND(notify as *mut _)), WM_SUBS_FOUND, WPARAM(0), LPARAM(0))
+                    PostMessageW(
+                        Some(HWND(notify as *mut _)),
+                        WM_SUBS_FOUND,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
                 };
             }
         });
@@ -653,8 +862,20 @@ impl App {
         self.render_all();
     }
 
+    fn flush_pending_subs(&mut self) {
+        if !self.file_loaded || self.pending_sidecar_subs.is_empty() {
+            return;
+        }
+        let subs = std::mem::take(&mut self.pending_sidecar_subs);
+        if let Some(ref mpv) = self.mpv {
+            for sub in subs {
+                mpv.add_sub_file(&sub, false);
+            }
+        }
+    }
+
     fn queue_next_thumbnail(&mut self) {
-        if !self.playback_started_for_thumbs || self.thumb_worker_busy {
+        if !self.playback_started_for_thumbs || self.thumb_worker_busy || !self.panel_open {
             return;
         }
         let Some(dll) = self.mpv.as_ref().map(|m| m.dll_path().to_path_buf()) else {
@@ -679,22 +900,52 @@ impl App {
         self.thumb_worker_busy = true;
         let tx = self.thumb_tx.clone();
         let notify = self.main_hwnd.0 as usize;
+        let cancel = self.cancel.clone();
         std::thread::spawn(move || {
-            unsafe { let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); }
-            let _ = mpv::generate_thumbnail(&dll, &media_path, &out_png);
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+            }
+            let _ = mpv::generate_thumbnail(&dll, &media_path, &out_png, &cancel);
             let _ = tx.send(media_path);
-            let _ = unsafe {
-                PostMessageW(Some(HWND(notify as *mut _)), WM_THUMB_READY, WPARAM(0), LPARAM(0))
-            };
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(HWND(notify as *mut _)),
+                        WM_THUMB_READY,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+            }
         });
     }
 
     fn play_next(&mut self) {
-        if let Some(next) = self.lib.next_index(self.settings.shuffle, self.settings.repeat)
+        if let Some(next) = self
+            .lib
+            .next_index(self.settings.shuffle, self.settings.repeat)
             && let Some(item) = self.lib.active_playlist().items.get(next).cloned()
         {
             self.play_item_at(next, &item.path);
         }
+    }
+
+    fn toggle_panel(&mut self) {
+        if self.popup_mode {
+            return;
+        }
+        self.more_open = false;
+        self.hover_view_open = false;
+        self.panel_open = !self.panel_open;
+        if self.panel_open {
+            self.scroll_panel_to_current();
+            self.queue_next_thumbnail();
+        } else {
+            self.panel_picker_open = false;
+            self.panel_add_open = false;
+            self.panel_edit_mode = false;
+        }
+        self.sync_child_windows();
     }
 
     fn handle_mpv_events(&mut self) {
@@ -709,17 +960,20 @@ impl App {
             match ev {
                 MpvEventKind::FileLoaded => {
                     self.error = None;
+                    self.file_loaded = true;
+                    self.eof_handled = false;
                     if let Some(ref mpv) = self.mpv {
                         let (audio, subs) = mpv.get_tracks();
                         self.audio_tracks = audio;
                         self.sub_tracks = subs;
                     }
-                    // Apply remembered preferred audio language (LNG-2)
+                    self.flush_pending_subs();
                     if !self.applied_preferred_audio
                         && let Some(ref pref) = self.settings.preferred_audio_lang
-                        && let Some(tr) = self.audio_tracks.iter().find(|t| {
-                            t.lang.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(pref))
-                        })
+                        && let Some(tr) = self
+                            .audio_tracks
+                            .iter()
+                            .find(|t| t.lang.as_deref().is_some_and(|l| lang_matches(l, pref)))
                     {
                         let id = tr.id;
                         if let Some(ref mpv) = self.mpv {
@@ -729,7 +983,9 @@ impl App {
                     }
                     need_overlay = true;
                 }
-                MpvEventKind::TrackListChanged | MpvEventKind::Aid(_) | MpvEventKind::Sid(_) => {
+                MpvEventKind::TrackListChanged
+                | MpvEventKind::AidChanged
+                | MpvEventKind::SidChanged => {
                     if let Some(ref mpv) = self.mpv {
                         let (audio, subs) = mpv.get_tracks();
                         self.audio_tracks = audio;
@@ -738,13 +994,28 @@ impl App {
                     need_overlay = true;
                 }
                 MpvEventKind::TimePos(t) => {
-                    self.time_secs = t.max(0.0);
+                    let t = t.max(0.0);
+                    self.time_secs = t;
+                    self.resume_dirty = true;
                     if t > 0.05 && !self.playback_started_for_thumbs {
                         self.playback_started_for_thumbs = true;
                         self.queue_next_thumbnail();
                     }
                     if self.controls_visible {
-                        need_overlay = true;
+                        let sec = t as u64;
+                        let (vw, _) = get_client_size(self.video_hwnd);
+                        let seek_px = if self.duration_secs > 0.0 {
+                            ((t / self.duration_secs) * vw as f64) as i32
+                        } else {
+                            0
+                        };
+                        if sec != self.last_drawn_sec
+                            || (seek_px - self.last_drawn_seek_px).abs() >= 1
+                        {
+                            self.last_drawn_sec = sec;
+                            self.last_drawn_seek_px = seek_px;
+                            need_overlay = true;
+                        }
                     }
                 }
                 MpvEventKind::Duration(d) => {
@@ -767,22 +1038,31 @@ impl App {
                     self.video_h = h;
                 }
                 MpvEventKind::EofReached(true) | MpvEventKind::EndOfFile => {
-                    if let Some(ref p) = self.playing_path
-                        && self.duration_secs > 0.0
-                    {
-                        self.lib.mark_resume(p, self.duration_secs, self.duration_secs);
-                        let _ = library::save_library(&self.lib.to_data());
+                    if self.eof_handled {
+                        continue;
                     }
+                    self.eof_handled = true;
                     if self.settings.repeat == RepeatMode::One {
+                        self.eof_handled = false;
                         if let Some(ref mpv) = self.mpv {
                             mpv.seek_abs(0.0);
                             mpv.set_paused(false);
                         }
-                    } else if self.settings.play_next {
-                        self.play_next();
+                    } else {
+                        if let Some(ref p) = self.playing_path
+                            && self.duration_secs > 0.0
+                        {
+                            self.lib
+                                .mark_resume(p, self.duration_secs, self.duration_secs);
+                            let _ = library::save_library(&self.lib.to_data());
+                            self.resume_dirty = false;
+                        }
+                        if self.settings.play_next {
+                            self.play_next();
+                        }
                     }
                 }
-                MpvEventKind::LoadError(_) => {
+                MpvEventKind::LoadError => {
                     if let Some(ref p) = self.playing_path {
                         let kind = if p.exists() {
                             ErrorKind::CannotPlay
@@ -870,7 +1150,8 @@ impl App {
         if self.playing_path.is_none() {
             return;
         }
-        let target = (self.time_secs + delta).clamp(0.0, self.duration_secs.max(self.time_secs + delta.max(0.0)));
+        let target = (self.time_secs + delta)
+            .clamp(0.0, self.duration_secs.max(self.time_secs + delta.max(0.0)));
         self.time_secs = target;
         if let Some(ref mpv) = self.mpv {
             mpv.seek_rel(delta);
@@ -882,7 +1163,11 @@ impl App {
         if self.audio_tracks.is_empty() {
             return;
         }
-        let cur = self.audio_tracks.iter().position(|t| t.selected).unwrap_or(0);
+        let cur = self
+            .audio_tracks
+            .iter()
+            .position(|t| t.selected)
+            .unwrap_or(0);
         let next = (cur + 1) % self.audio_tracks.len();
         let tr = self.audio_tracks[next].clone();
         if let Some(ref mpv) = self.mpv {
@@ -892,7 +1177,10 @@ impl App {
             self.settings.preferred_audio_lang = Some(l);
             self.persist_settings();
         }
-        self.show_toast(util::format_lang_label(tr.lang.as_deref(), tr.title.as_deref()), false);
+        self.show_toast(
+            util::format_lang_label(tr.lang.as_deref(), tr.title.as_deref()),
+            false,
+        );
     }
 
     fn cycle_subtitle(&mut self) {
@@ -911,7 +1199,10 @@ impl App {
                 if let Some(ref mpv) = self.mpv {
                     mpv.set_sub_track(Some(tr.id));
                 }
-                self.show_toast(util::format_lang_label(tr.lang.as_deref(), tr.title.as_deref()), false);
+                self.show_toast(
+                    util::format_lang_label(tr.lang.as_deref(), tr.title.as_deref()),
+                    false,
+                );
             }
             None => {
                 if let Some(ref mpv) = self.mpv {
@@ -956,7 +1247,7 @@ impl App {
                 let _ = GetMonitorInfoW(mon, &mut mi);
                 SetWindowLongPtrW(
                     self.main_hwnd,
-                    windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+                    GWL_STYLE,
                     (WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize,
                 );
                 let r = mi.rcMonitor;
@@ -973,7 +1264,7 @@ impl App {
             } else {
                 SetWindowLongPtrW(
                     self.main_hwnd,
-                    windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+                    GWL_STYLE,
                     (WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize,
                 );
                 if let Some(wp) = self.saved_placement.take() {
@@ -993,24 +1284,34 @@ impl App {
             self.toggle_fullscreen();
         }
         let mut rc = RECT::default();
-        unsafe { let _ = GetWindowRect(self.main_hwnd, &mut rc); }
+        unsafe {
+            let _ = GetWindowRect(self.main_hwnd, &mut rc);
+        }
         self.saved_main_rect = Some(rc);
         self.more_open = false;
         self.hover_view_open = false;
         self.panel_open = false;
+        self.panel_picker_open = false;
+        self.panel_add_open = false;
+        self.panel_edit_mode = false;
         self.popup_mode = true;
         self.popup_on_top = PopupOnTop::WhilePlaying;
 
         let s = self.scale();
         let rect = if let Some(ref saved) = self.settings.popup_rect {
-            (saved.x, saved.y, saved.width.max((metrics::POPUP_MIN_W as f32 * s) as i32), saved.height.max(180))
+            let min_w = (metrics::POPUP_MIN_W as f32 * s).round() as i32;
+            let (pw, ph) =
+                aspect_locked_size(saved.width, saved.height, self.video_aspect(), min_w, false);
+            (saved.x, saved.y, pw, ph)
         } else {
             let mon = unsafe { MonitorFromWindow(self.main_hwnd, MONITOR_DEFAULTTONEAREST) };
             let mut mi = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
-            unsafe { let _ = GetMonitorInfoW(mon, &mut mi); }
+            unsafe {
+                let _ = GetMonitorInfoW(mon, &mut mi);
+            }
             let pw = (metrics::POPUP_DEFAULT_W as f32 * s).round() as i32;
             let ph = ((pw as f64) / self.video_aspect()).round() as i32;
             let m = (metrics::POPUP_DEFAULT_MARGIN as f32 * s).round() as i32;
@@ -1021,12 +1322,16 @@ impl App {
         unsafe {
             SetWindowLongPtrW(
                 self.main_hwnd,
-                windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+                GWL_STYLE,
                 (WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize,
             );
             let _ = SetWindowPos(
                 self.main_hwnd,
-                Some(if self.paused { HWND_NOTOPMOST } else { HWND_TOPMOST }),
+                Some(if self.paused {
+                    HWND_NOTOPMOST
+                } else {
+                    HWND_TOPMOST
+                }),
                 rect.0,
                 rect.1,
                 rect.2,
@@ -1044,7 +1349,9 @@ impl App {
             return;
         }
         let mut pr = RECT::default();
-        unsafe { let _ = GetWindowRect(self.main_hwnd, &mut pr); }
+        unsafe {
+            let _ = GetWindowRect(self.main_hwnd, &mut pr);
+        }
         self.settings.popup_rect = Some(WindowRect {
             x: pr.left,
             y: pr.top,
@@ -1057,7 +1364,7 @@ impl App {
         unsafe {
             SetWindowLongPtrW(
                 self.main_hwnd,
-                windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+                GWL_STYLE,
                 (WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize,
             );
             if let Some(rc) = self.saved_main_rect.take() {
@@ -1075,11 +1382,19 @@ impl App {
         self.sync_child_windows();
     }
 
-    fn handle_control_click(&mut self, id: ControlId, click_x: f32) {
+    fn handle_control_click(&mut self, id: ControlId, click_x: f32, from_mouse: bool) {
         match id {
             ControlId::SeekBar => {
-                if let Some(zone) = self.overlay_hits.iter().find(|z| z.id == ControlId::SeekBar) {
-                    let frac = ((click_x - zone.rect.x) / zone.rect.w.max(1.0)).clamp(0.0, 1.0) as f64;
+                if !from_mouse {
+                    return;
+                }
+                if let Some(zone) = self
+                    .overlay_hits
+                    .iter()
+                    .find(|z| z.id == ControlId::SeekBar)
+                {
+                    let frac =
+                        ((click_x - zone.rect.x) / zone.rect.w.max(1.0)).clamp(0.0, 1.0) as f64;
                     if self.duration_secs > 0.0 {
                         let t = frac * self.duration_secs;
                         self.time_secs = t;
@@ -1088,50 +1403,63 @@ impl App {
                         }
                     }
                     self.seeking_drag = true;
+                    unsafe {
+                        let _ = SetCapture(self.overlay_hwnd);
+                    }
                     self.render_overlay_now();
                 }
             }
             ControlId::PlayPause => self.toggle_pause(),
             ControlId::Next => self.play_next(),
             ControlId::Volume => self.toggle_mute(),
-            ControlId::Playlist => {
-                self.more_open = false;
-                self.hover_view_open = false;
-                self.panel_open = !self.panel_open;
-                self.sync_child_windows();
-            }
+            ControlId::Playlist => self.toggle_panel(),
             ControlId::Popup => {
                 if self.popup_mode {
                     self.popup_on_top = self.popup_on_top.next();
                     self.apply_popup_on_top();
-                    self.show_toast(popup_mode_label(self.s(), self.popup_on_top).to_string(), false);
+                    self.show_toast(
+                        popup_mode_label(self.s(), self.popup_on_top).to_string(),
+                        false,
+                    );
                 } else {
                     self.enter_popup();
                 }
             }
             ControlId::PopupWindow => self.exit_popup(),
-            ControlId::PopupClose => unsafe { let _ = PostMessageW(Some(self.main_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)); },
+            ControlId::PopupClose => unsafe {
+                let _ = PostMessageW(Some(self.main_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
             ControlId::More => {
                 self.hover_view_open = false;
                 self.more_open = !self.more_open;
                 self.more_page = MorePage::Root;
                 self.more_scroll = 0.0;
                 self.render_overlay_now();
+                let (_, vh) = get_client_size(self.video_hwnd);
+                self.update_sub_scale(vh);
             }
             ControlId::Fullscreen => self.toggle_fullscreen(),
             ControlId::EmptyAddFolder => {
-                if let Some(dir) = dialogs::pick_folder(self.main_hwnd) {
+                if let Some(dir) = dialogs::pick_folder(self.main_hwnd, self.s()) {
                     self.open_path(&dir, false);
                 }
             }
             ControlId::EmptySelectFiles => {
-                let files = dialogs::pick_media_files(self.main_hwnd);
+                let files = dialogs::pick_media_files(self.main_hwnd, self.s());
                 if !files.is_empty() {
-                    let pid = self.lib.active_playlist().id.clone();
+                    let pid = self.lib.active_playlist_id.clone();
                     self.lib.add_files(&pid, &files);
                     let _ = library::save_library(&self.lib.to_data());
                     if self.playing_path.is_none() {
-                        self.play_item_at(0, &files[0]);
+                        let key = normalize_path_key(&files[0]);
+                        let idx = self
+                            .lib
+                            .active_playlist()
+                            .items
+                            .iter()
+                            .position(|i| normalize_path_key(&i.path) == key)
+                            .unwrap_or(0);
+                        self.play_item_at(idx, &files[0]);
                     } else {
                         self.render_all();
                     }
@@ -1197,7 +1525,8 @@ impl App {
                             if let Some(ref mpv) = self.mpv {
                                 mpv.set_sub_track(Some(id));
                             }
-                        } else if let Some(sub_file) = dialogs::pick_subtitle_file(self.main_hwnd)
+                        } else if let Some(sub_file) =
+                            dialogs::pick_subtitle_file(self.main_hwnd, self.s())
                             && let Some(ref mpv) = self.mpv
                         {
                             mpv.add_sub_file(&sub_file, true);
@@ -1262,6 +1591,10 @@ impl App {
                         .unwrap_or_else(|| self.lib.now_playing.id.clone())
                 };
                 self.lib.set_active_playlist(&id, None);
+                if let Some(ref mut ps) = self.panel_surf {
+                    ps.clear_thumbs();
+                }
+                self.queue_next_thumbnail();
                 self.render_panel_now();
                 self.render_overlay_now();
             }
@@ -1271,14 +1604,14 @@ impl App {
                 }
             }
             PanelHit::ItemMoveUp(idx) => {
-                let pid = self.lib.active_playlist().id.clone();
+                let pid = self.lib.active_playlist_id.clone();
                 if self.lib.move_item_up(&pid, idx) {
                     let _ = library::save_library(&self.lib.to_data());
                     self.render_panel_now();
                 }
             }
             PanelHit::ItemRemove(idx) => {
-                let pid = self.lib.active_playlist().id.clone();
+                let pid = self.lib.active_playlist_id.clone();
                 if self.lib.remove_item(&pid, idx) {
                     let _ = library::save_library(&self.lib.to_data());
                     self.render_panel_now();
@@ -1291,13 +1624,21 @@ impl App {
             }
             PanelHit::AddSelectFiles => {
                 self.panel_add_open = false;
-                let files = dialogs::pick_media_files(self.main_hwnd);
+                let files = dialogs::pick_media_files(self.main_hwnd, self.s());
                 if !files.is_empty() {
-                    let pid = self.lib.active_playlist().id.clone();
+                    let pid = self.lib.active_playlist_id.clone();
                     self.lib.add_files(&pid, &files);
                     let _ = library::save_library(&self.lib.to_data());
                     if self.playing_path.is_none() {
-                        self.play_item_at(0, &files[0]);
+                        let key = normalize_path_key(&files[0]);
+                        let idx = self
+                            .lib
+                            .active_playlist()
+                            .items
+                            .iter()
+                            .position(|i| normalize_path_key(&i.path) == key)
+                            .unwrap_or(0);
+                        self.play_item_at(idx, &files[0]);
                     }
                     self.queue_next_thumbnail();
                 }
@@ -1305,12 +1646,17 @@ impl App {
             }
             PanelHit::AddFolder => {
                 self.panel_add_open = false;
-                if let Some(dir) = dialogs::pick_folder(self.main_hwnd) {
-                    let pid = self.lib.active_playlist().id.clone();
+                if let Some(dir) = dialogs::pick_folder(self.main_hwnd, self.s()) {
+                    let pid = self.lib.active_playlist_id.clone();
                     self.lib.add_folder_to(&pid, &dir);
                     let _ = library::save_library(&self.lib.to_data());
                     if self.playing_path.is_none()
-                        && let Some(first) = self.lib.active_playlist().items.first().map(|i| i.path.clone())
+                        && let Some(first) = self
+                            .lib
+                            .active_playlist()
+                            .items
+                            .first()
+                            .map(|i| i.path.clone())
                     {
                         self.play_item_at(0, &first);
                     }
@@ -1326,18 +1672,21 @@ impl App {
                 self.panel_edit_name = self.lib.active_playlist().name.clone();
                 self.panel_edit_mode = true;
                 self.panel_scroll = 0.0;
-                unsafe { let _ = SetFocus(Some(self.main_hwnd)); }
+                unsafe {
+                    let _ = SetFocus(Some(self.main_hwnd));
+                }
                 self.render_panel_now();
             }
             PanelHit::AutoSwitch => {
                 self.settings.auto_playlist = !self.settings.auto_playlist;
                 self.persist_settings();
                 self.lib.set_auto_playlist(self.settings.auto_playlist);
+                self.panel_scroll = 0.0;
                 self.render_panel_now();
             }
             PanelHit::EditDone => {
                 if self.panel_edit_mode {
-                    let pid = self.lib.active_playlist().id.clone();
+                    let pid = self.lib.active_playlist_id.clone();
                     let name = self.panel_edit_name.trim().to_string();
                     if !name.is_empty() {
                         self.lib.rename_playlist(&pid, &name);
@@ -1347,28 +1696,42 @@ impl App {
                 } else {
                     self.panel_edit_name = self.lib.active_playlist().name.clone();
                     self.panel_edit_mode = true;
-                    unsafe { let _ = SetFocus(Some(self.main_hwnd)); }
+                    unsafe {
+                        let _ = SetFocus(Some(self.main_hwnd));
+                    }
                 }
                 self.render_panel_now();
             }
-            PanelHit::NameField => {
-                unsafe { let _ = SetFocus(Some(self.main_hwnd)); }
-            }
+            PanelHit::NameField => unsafe {
+                let _ = SetFocus(Some(self.main_hwnd));
+            },
         }
     }
 
     fn tab_focus_next(&mut self) {
         self.show_controls();
-        let order: &[ControlId] = if self.popup_mode {
-            &[
+        let (vw, _) = get_client_size(self.video_hwnd);
+        let narrow = (vw as f32 / self.scale()) < metrics::NARROW_HIDE_NEXT_W;
+        let order: Vec<ControlId> = if self.popup_mode {
+            vec![
                 ControlId::SeekBar,
                 ControlId::PlayPause,
                 ControlId::Popup,
                 ControlId::PopupWindow,
                 ControlId::PopupClose,
             ]
+        } else if narrow {
+            vec![
+                ControlId::SeekBar,
+                ControlId::PlayPause,
+                ControlId::Volume,
+                ControlId::Playlist,
+                ControlId::Popup,
+                ControlId::More,
+                ControlId::Fullscreen,
+            ]
         } else {
-            &[
+            vec![
                 ControlId::SeekBar,
                 ControlId::PlayPause,
                 ControlId::Next,
@@ -1393,36 +1756,7 @@ impl App {
     fn handle_key_down(&mut self, vk: u32, lparam: LPARAM) -> bool {
         let is_repeat = (lparam.0 & (1 << 30)) != 0;
 
-        // Alt hold speed (DESIGN.md §12)
-        if vk == VK_MENU.0 as u32 {
-            if !is_repeat && !self.alt_held {
-                self.alt_held = true;
-                self.alt_cancelled = false;
-                self.alt_pre_speed = self.settings.speed;
-                let hold_sp = if (self.settings.last_non_one_speed - 1.0).abs() > 0.01 {
-                    self.settings.last_non_one_speed
-                } else {
-                    2.0
-                };
-                self.settings.speed = hold_sp;
-                if let Some(ref mpv) = self.mpv {
-                    mpv.set_speed(hold_sp);
-                }
-                self.show_toast(format_speed(hold_sp), true);
-            }
-            return true; // Swallow Alt so Windows window menu never opens.
-        }
-
-        // If another key is pressed while Alt is held, cancel Alt-speed immediately so Alt+Tab / Alt+F4 work.
-        if self.alt_held {
-            self.release_alt_speed();
-            self.alt_cancelled = true;
-            if vk == VK_TAB.0 as u32 || vk == VK_F4.0 as u32 {
-                return false;
-            }
-        }
-
-        // If editing playlist name, swallow playback shortcuts.
+        // If editing playlist name, swallow all playback shortcuts (including Alt!).
         if self.panel_edit_mode {
             if vk == VK_RETURN.0 as u32 {
                 self.handle_panel_click(PanelHit::EditDone);
@@ -1441,23 +1775,43 @@ impl App {
             return true;
         }
 
-        let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
+        // Alt hold speed (DESIGN.md §12)
+        if vk == VK_MENU.0 as u32 {
+            if !is_repeat && !self.alt_held {
+                self.alt_held = true;
+                self.alt_pre_speed = self.settings.speed;
+                let hold_sp = if (self.settings.last_non_one_speed - 1.0).abs() > 0.01 {
+                    self.settings.last_non_one_speed
+                } else {
+                    2.0
+                };
+                self.settings.speed = hold_sp;
+                if let Some(ref mpv) = self.mpv {
+                    mpv.set_speed(hold_sp);
+                }
+                self.show_toast(format_speed(hold_sp), true);
+            }
+            return true;
+        }
+
+        if self.alt_held {
+            self.release_alt_speed();
+            if vk == VK_TAB.0 as u32 || vk == VK_F4.0 as u32 {
+                return false;
+            }
+        }
+
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
 
         if ctrl && vk == b'O' as u32 {
             if shift {
-                if let Some(dir) = dialogs::pick_folder(self.main_hwnd) {
+                if let Some(dir) = dialogs::pick_folder(self.main_hwnd, self.s()) {
                     self.open_path(&dir, false);
                 }
             } else {
-                let files = dialogs::pick_media_files(self.main_hwnd);
-                if !files.is_empty() {
-                    self.open_path(&files[0], false);
-                    if files.len() > 1 {
-                        let pid = self.lib.active_playlist().id.clone();
-                        self.lib.add_files(&pid, &files[1..]);
-                    }
-                }
+                let files = dialogs::pick_media_files(self.main_hwnd, self.s());
+                self.open_paths(&files);
             }
             return true;
         }
@@ -1483,29 +1837,27 @@ impl App {
                     self.enter_popup();
                 }
             }
-            x if x == b'L' as u32 => {
-                if !self.popup_mode {
-                    self.panel_open = !self.panel_open;
-                    self.sync_child_windows();
-                }
-            }
+            x if x == b'L' as u32 => self.toggle_panel(),
             x if x == b'F' as u32 => self.toggle_fullscreen(),
             x if x == VK_TAB.0 as u32 => self.tab_focus_next(),
             x if x == VK_RETURN.0 as u32 => {
                 if let Some(fid) = self.focused_control {
-                    self.handle_control_click(fid, 0.0);
+                    self.handle_control_click(fid, 0.0, false);
                 }
             }
             x if x == VK_ESCAPE.0 as u32 => {
                 if self.more_open {
                     self.more_open = false;
                     self.render_overlay_now();
+                    let (_, vh) = get_client_size(self.video_hwnd);
+                    self.update_sub_scale(vh);
                 } else if self.panel_picker_open || self.panel_add_open {
                     self.panel_picker_open = false;
                     self.panel_add_open = false;
                     self.render_panel_now();
                 } else if self.panel_open {
                     self.panel_open = false;
+                    self.panel_edit_mode = false;
                     self.sync_child_windows();
                 } else if self.fullscreen {
                     self.toggle_fullscreen();
@@ -1527,44 +1879,70 @@ impl App {
             mpv.set_speed(restore);
         }
         self.toast_sticky = false;
+        self.toast_text = None;
+        self.toast_alpha = 0.0;
+        self.toast_fade_start = None;
         unsafe {
-            SetTimer(
-                Some(self.main_hwnd),
-                TIMER_TOAST_FADE,
-                metrics::TOAST_MS as u32,
-                None,
-            );
+            let _ = KillTimer(Some(self.main_hwnd), TIMER_TOAST_FADE);
         }
         self.render_overlay_now();
     }
 }
 
-unsafe extern "system" fn video_subclass_proc(
+unsafe extern "system" fn video_wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let parent = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd) }.ok();
+    let parent = unsafe { GetParent(hwnd) }.ok();
     match msg {
+        WM_NCHITTEST => {
+            if let Some(p) = parent {
+                let (is_popup, scale) = APP.with(|c| {
+                    c.borrow()
+                        .as_ref()
+                        .map(|a| (a.popup_mode, a.scale()))
+                        .unwrap_or((false, 1.0))
+                });
+                if is_popup {
+                    let pt_x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let pt_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    let mut rc = RECT::default();
+                    unsafe {
+                        let _ = GetWindowRect(p, &mut rc);
+                    }
+                    let b = (8.0 * scale).round() as i32;
+                    if pt_x < rc.left + b
+                        || pt_x >= rc.right - b
+                        || pt_y < rc.top + b
+                        || pt_y >= rc.bottom - b
+                    {
+                        return LRESULT(HTTRANSPARENT as isize);
+                    }
+                }
+            }
+        }
+        WM_SETCURSOR => {
+            let show = APP.with(|c| {
+                c.borrow()
+                    .as_ref()
+                    .is_none_or(|a| a.controls_visible || a.more_open || a.hover_view_open)
+            });
+            set_cursor_visible(show);
+            return LRESULT(1);
+        }
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
             if let Some(p) = parent {
-                let _ = unsafe { PostMessageW(Some(p), WM_VIDEO_MOUSE, WPARAM(msg as usize), lparam) };
                 if msg == WM_LBUTTONDOWN {
-                    // Forward drag start in pop-up mode directly.
                     let is_popup = APP.with(|c| c.borrow().as_ref().is_some_and(|a| a.popup_mode));
                     if is_popup {
-                        unsafe {
-                            let _ = SendMessageW(
-                                p,
-                                WM_NCLBUTTONDOWN,
-                                Some(WPARAM(HTCAPTION as usize)),
-                                Some(LPARAM(0)),
-                            );
-                        }
+                        begin_popup_drag(p);
                         return LRESULT(0);
                     }
                 }
+                let _ =
+                    unsafe { PostMessageW(Some(p), WM_VIDEO_MOUSE, WPARAM(msg as usize), lparam) };
             }
         }
         WM_LBUTTONDBLCLK => {
@@ -1577,20 +1955,18 @@ unsafe extern "system" fn video_subclass_proc(
                 let _ = unsafe { PostMessageW(Some(p), WM_VIDEO_WHEEL, wparam, lparam) };
             }
         }
-        WM_MOUSELEAVE => {
+        WM_MOUSELEAVE_MSG => {
             if let Some(p) = parent {
                 let _ = unsafe { PostMessageW(Some(p), WM_VIDEO_LEAVE, wparam, lparam) };
             }
         }
+        WM_DROPFILES_MSG => {
+            handle_drop_hdrop(HDROP(wparam.0 as *mut _));
+            return LRESULT(0);
+        }
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-}
-
-fn mouse_xy(lparam: LPARAM) -> (f32, f32) {
-    let x = (lparam.0 & 0xFFFF) as i16 as f32;
-    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-    (x, y)
 }
 
 unsafe extern "system" fn overlay_wnd_proc(
@@ -1600,16 +1976,38 @@ unsafe extern "system" fn overlay_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SETCURSOR => {
+            let show = APP.with(|c| {
+                c.borrow().as_ref().is_none_or(|a| {
+                    a.controls_visible || a.more_open || a.hover_view_open || a.is_empty_state()
+                })
+            });
+            set_cursor_visible(show);
+            return LRESULT(1);
+        }
         WM_MOUSEMOVE => {
             let (mx, my) = mouse_xy(lparam);
             APP.with(|cell| {
-                let mut borrow = cell.borrow_mut();
-                if let Some(app) = borrow.as_mut() {
-                    app.reset_hide_timer();
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    if !app.tracking_overlay_mouse {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        unsafe {
+                            let _ = TrackMouseEvent(&mut tme);
+                        }
+                        app.tracking_overlay_mouse = true;
+                    }
+                    app.show_controls();
                     if app.seeking_drag
-                        && let Some(zone) = app.overlay_hits.iter().find(|z| z.id == ControlId::SeekBar)
+                        && let Some(zone) =
+                            app.overlay_hits.iter().find(|z| z.id == ControlId::SeekBar)
                     {
-                        let frac = ((mx - zone.rect.x) / zone.rect.w.max(1.0)).clamp(0.0, 1.0) as f64;
+                        let frac =
+                            ((mx - zone.rect.x) / zone.rect.w.max(1.0)).clamp(0.0, 1.0) as f64;
                         if app.duration_secs > 0.0 {
                             let t = frac * app.duration_secs;
                             app.time_secs = t;
@@ -1628,19 +2026,25 @@ unsafe extern "system" fn overlay_wnd_proc(
                         .map(|z| z.id);
                     if hit != app.hover_control {
                         app.hover_control = hit;
-                        if hit == Some(ControlId::Playlist) && !app.panel_open && !app.more_open {
+                        if matches!(
+                            hit,
+                            Some(ControlId::Playlist) | Some(ControlId::HoverItem(_))
+                        ) {
                             unsafe {
                                 let _ = KillTimer(Some(app.main_hwnd), TIMER_HOVER_CLOSE);
-                                SetTimer(
-                                    Some(app.main_hwnd),
-                                    TIMER_HOVER_OPEN,
-                                    metrics::HOVER_OPEN_MS as u32,
-                                    None,
-                                );
                             }
-                        } else if app.hover_view_open
-                            && !matches!(hit, Some(ControlId::HoverItem(_)) | Some(ControlId::Playlist))
-                        {
+                            if hit == Some(ControlId::Playlist) && !app.panel_open && !app.more_open
+                            {
+                                unsafe {
+                                    SetTimer(
+                                        Some(app.main_hwnd),
+                                        TIMER_HOVER_OPEN,
+                                        metrics::HOVER_OPEN_MS as u32,
+                                        None,
+                                    );
+                                }
+                            }
+                        } else if app.hover_view_open {
                             unsafe {
                                 SetTimer(
                                     Some(app.main_hwnd),
@@ -1652,16 +2056,39 @@ unsafe extern "system" fn overlay_wnd_proc(
                         }
                         app.render_overlay_now();
                     }
-                    set_cursor_arrow(true);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE_MSG => {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    app.tracking_overlay_mouse = false;
+                    if app.hover_control.take().is_some() {
+                        app.render_overlay_now();
+                    }
+                    if app.hover_view_open {
+                        unsafe {
+                            SetTimer(
+                                Some(app.main_hwnd),
+                                TIMER_HOVER_CLOSE,
+                                metrics::HOVER_CLOSE_MS as u32,
+                                None,
+                            );
+                        }
+                    }
+                    if !cursor_inside_window(app.main_hwnd) {
+                        app.start_hide_controls();
+                    }
                 }
             });
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let (mx, my) = mouse_xy(lparam);
+            let mut start_drag_main = None;
             APP.with(|cell| {
-                let mut borrow = cell.borrow_mut();
-                if let Some(app) = borrow.as_mut() {
+                if let Some(app) = cell.borrow_mut().as_mut() {
                     let hit = app
                         .overlay_hits
                         .iter()
@@ -1669,29 +2096,42 @@ unsafe extern "system" fn overlay_wnd_proc(
                         .find(|z| z.rect.contains(mx, my))
                         .map(|z| z.id);
                     if let Some(id) = hit {
-                        app.handle_control_click(id, mx);
+                        app.handle_control_click(id, mx, true);
                     } else if app.more_open {
                         app.more_open = false;
                         app.render_overlay_now();
+                        let (_, vh) = get_client_size(app.video_hwnd);
+                        app.update_sub_scale(vh);
+                    } else if app.popup_mode {
+                        start_drag_main = Some(app.main_hwnd);
+                    }
+                }
+            });
+            if let Some(main) = start_drag_main {
+                begin_popup_drag(main);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut()
+                    && app.seeking_drag
+                {
+                    app.seeking_drag = false;
+                    unsafe {
+                        let _ = ReleaseCapture();
                     }
                 }
             });
             LRESULT(0)
         }
-        WM_LBUTTONUP => {
-            APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
-                    app.seeking_drag = false;
-                }
-            });
-            LRESULT(0)
-        }
         WM_MOUSEWHEEL => {
-            let delta = ((wparam.0 >> 16) as u16) as i16;
+            let delta = wheel_delta(wparam);
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     if app.more_open {
-                        app.more_scroll = (app.more_scroll - (delta as f32) * 0.4).max(0.0);
+                        app.more_scroll = (app.more_scroll - (delta as f32) * 0.4)
+                            .clamp(0.0, app.more_max_scroll);
                         app.render_overlay_now();
                     } else if delta > 0 {
                         app.change_volume(metrics::VOLUME_STEP);
@@ -1702,6 +2142,10 @@ unsafe extern "system" fn overlay_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_DROPFILES_MSG => {
+            handle_drop_hdrop(HDROP(wparam.0 as *mut _));
+            LRESULT(0)
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let mut handled = false;
             APP.with(|cell| {
@@ -1709,7 +2153,11 @@ unsafe extern "system" fn overlay_wnd_proc(
                     handled = app.handle_key_down(wparam.0 as u32, lparam);
                 }
             });
-            if handled { LRESULT(0) } else { unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) } }
+            if handled {
+                LRESULT(0)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
         }
         WM_KEYUP | WM_SYSKEYUP => {
             if wparam.0 as u32 == VK_MENU.0 as u32 {
@@ -1739,6 +2187,9 @@ unsafe extern "system" fn panel_wnd_proc(
                     app.render_panel_now();
                 }
             });
+            unsafe {
+                let _ = ValidateRect(Some(hwnd), None);
+            }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -1781,13 +2232,18 @@ unsafe extern "system" fn panel_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
-            let delta = ((wparam.0 >> 16) as u16) as i16;
+            let delta = wheel_delta(wparam);
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
-                    app.panel_scroll = (app.panel_scroll - (delta as f32) * 0.5).max(0.0);
+                    app.panel_scroll =
+                        (app.panel_scroll - (delta as f32) * 0.5).clamp(0.0, app.panel_max_scroll);
                     app.render_panel_now();
                 }
             });
+            LRESULT(0)
+        }
+        WM_DROPFILES_MSG => {
+            handle_drop_hdrop(HDROP(wparam.0 as *mut _));
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -1801,13 +2257,12 @@ unsafe extern "system" fn main_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_CREATE => {
-            let _ = unsafe {
-                let cs = lparam.0 as *const CREATESTRUCTW;
-                if !cs.is_null() {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*cs).lpCreateParams as isize);
+        WM_MOVE => {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow().as_ref() {
+                    app.reposition_overlay();
                 }
-            };
+            });
             LRESULT(0)
         }
         WM_SIZE => {
@@ -1827,8 +2282,16 @@ unsafe extern "system" fn main_wnd_proc(
             });
             LRESULT(0)
         }
+        WM_SETTINGCHANGE => {
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut() {
+                    app.animations_enabled = check_animations_enabled();
+                }
+            });
+            LRESULT(0)
+        }
         WM_GETMINMAXINFO => {
-            let mmi = lparam.0 as *mut windows::Win32::UI::WindowsAndMessaging::MINMAXINFO;
+            let mmi = lparam.0 as *mut MINMAXINFO;
             if !mmi.is_null() {
                 let (min_w, min_h) = APP.with(|cell| {
                     cell.borrow()
@@ -1836,9 +2299,14 @@ unsafe extern "system" fn main_wnd_proc(
                         .map(|a| {
                             let s = a.scale();
                             if a.popup_mode {
-                                ((metrics::POPUP_MIN_W as f32 * s) as i32, (180.0 * s) as i32)
+                                let mw = (metrics::POPUP_MIN_W as f32 * s).round() as i32;
+                                let mh = ((mw as f64) / a.video_aspect()).round().max(100.0) as i32;
+                                (mw, mh)
                             } else {
-                                ((metrics::MIN_WINDOW_W as f32 * s) as i32, (metrics::MIN_WINDOW_H as f32 * s) as i32)
+                                (
+                                    (metrics::MIN_WINDOW_W as f32 * s) as i32,
+                                    (metrics::MIN_WINDOW_H as f32 * s) as i32,
+                                )
                             }
                         })
                         .unwrap_or((metrics::MIN_WINDOW_W, metrics::MIN_WINDOW_H))
@@ -1858,8 +2326,7 @@ unsafe extern "system" fn main_wnd_proc(
                     let r = unsafe { &mut *(lparam.0 as *mut RECT) };
                     let edge = wparam.0;
                     let by_height = edge == WMSZ_TOP || edge == WMSZ_BOTTOM;
-                    let s = app.scale();
-                    let min_w = (metrics::POPUP_MIN_W as f32 * s).round() as i32;
+                    let min_w = (metrics::POPUP_MIN_W as f32 * app.scale()).round() as i32;
                     let (nw, nh) = aspect_locked_size(
                         r.right - r.left,
                         r.bottom - r.top,
@@ -1883,28 +2350,48 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_NCHITTEST => {
             let def = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-            let is_popup = APP.with(|cell| cell.borrow().as_ref().is_some_and(|a| a.popup_mode));
+            let (is_popup, scale) = APP.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .map(|a| (a.popup_mode, a.scale()))
+                    .unwrap_or((false, 1.0))
+            });
             if is_popup {
-                let mut pt = POINT {
-                    x: (lparam.0 & 0xFFFF) as i16 as i32,
-                    y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
-                };
+                let pt_x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let pt_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                 let mut rc = RECT::default();
-                unsafe { let _ = GetWindowRect(hwnd, &mut rc); }
-                let b = 8;
-                let left = pt.x < rc.left + b;
-                let right = pt.x >= rc.right - b;
-                let top = pt.y < rc.top + b;
-                let bottom = pt.y >= rc.bottom - b;
-                if top && left { return LRESULT(HTTOPLEFT as isize); }
-                if top && right { return LRESULT(HTTOPRIGHT as isize); }
-                if bottom && left { return LRESULT(HTBOTTOMLEFT as isize); }
-                if bottom && right { return LRESULT(HTBOTTOMRIGHT as isize); }
-                if left { return LRESULT(HTLEFT as isize); }
-                if right { return LRESULT(HTRIGHT as isize); }
-                if top { return LRESULT(HTTOP as isize); }
-                if bottom { return LRESULT(HTBOTTOM as isize); }
-                unsafe { let _ = ScreenToClient(hwnd, &mut pt); }
+                unsafe {
+                    let _ = GetWindowRect(hwnd, &mut rc);
+                }
+                let b = (8.0 * scale).round() as i32;
+                let left = pt_x < rc.left + b;
+                let right = pt_x >= rc.right - b;
+                let top = pt_y < rc.top + b;
+                let bottom = pt_y >= rc.bottom - b;
+                if top && left {
+                    return LRESULT(HTTOPLEFT as isize);
+                }
+                if top && right {
+                    return LRESULT(HTTOPRIGHT as isize);
+                }
+                if bottom && left {
+                    return LRESULT(HTBOTTOMLEFT as isize);
+                }
+                if bottom && right {
+                    return LRESULT(HTBOTTOMRIGHT as isize);
+                }
+                if left {
+                    return LRESULT(HTLEFT as isize);
+                }
+                if right {
+                    return LRESULT(HTRIGHT as isize);
+                }
+                if top {
+                    return LRESULT(HTTOP as isize);
+                }
+                if bottom {
+                    return LRESULT(HTBOTTOM as isize);
+                }
                 return LRESULT(HTCAPTION as isize);
             }
             def
@@ -1946,15 +2433,10 @@ unsafe extern "system" fn main_wnd_proc(
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     while let Ok((media_path, found)) = app.subs_rx.try_recv() {
-                        if app.playing_path.as_ref() == Some(&media_path)
-                            && !app.subs_scan_done
-                        {
+                        if app.playing_path.as_ref() == Some(&media_path) && !app.subs_scan_done {
                             app.subs_scan_done = true;
-                            if let Some(ref mpv) = app.mpv {
-                                for sub in found {
-                                    mpv.add_sub_file(&sub, false);
-                                }
-                            }
+                            app.pending_sidecar_subs = found;
+                            app.flush_pending_subs();
                         }
                     }
                 }
@@ -1966,6 +2448,9 @@ unsafe extern "system" fn main_wnd_proc(
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     while app.thumb_rx.try_recv().is_ok() {}
                     app.thumb_worker_busy = false;
+                    if let Some(ref mut ps) = app.panel_surf {
+                        ps.clear_missing_thumbs();
+                    }
                     if app.panel_open {
                         app.render_panel_now();
                     }
@@ -1977,15 +2462,24 @@ unsafe extern "system" fn main_wnd_proc(
         WM_VIDEO_MOUSE => {
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
-                    if !app.tracking_mouse {
+                    if !app.tracking_video_mouse {
                         let mut tme = TRACKMOUSEEVENT {
                             cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                             dwFlags: TME_LEAVE,
                             hwndTrack: app.video_hwnd,
                             dwHoverTime: 0,
                         };
-                        unsafe { let _ = TrackMouseEvent(&mut tme); }
-                        app.tracking_mouse = true;
+                        unsafe {
+                            let _ = TrackMouseEvent(&mut tme);
+                        }
+                        app.tracking_video_mouse = true;
+                    }
+                    if wparam.0 as u32 == WM_LBUTTONDOWN && (app.more_open || app.hover_view_open) {
+                        app.more_open = false;
+                        app.hover_view_open = false;
+                        app.render_overlay_now();
+                        let (_, vh) = get_client_size(app.video_hwnd);
+                        app.update_sub_scale(vh);
                     }
                     app.show_controls();
                 }
@@ -2001,7 +2495,7 @@ unsafe extern "system" fn main_wnd_proc(
             LRESULT(0)
         }
         WM_VIDEO_WHEEL => {
-            let delta = ((wparam.0 >> 16) as u16) as i16;
+            let delta = wheel_delta(wparam);
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     if delta > 0 {
@@ -2016,8 +2510,13 @@ unsafe extern "system" fn main_wnd_proc(
         WM_VIDEO_LEAVE => {
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
-                    app.tracking_mouse = false;
-                    if !app.more_open && !app.hover_view_open && !app.seeking_drag {
+                    app.tracking_video_mouse = false;
+                    // Moving from video onto an overlay button triggers video WM_MOUSELEAVE; ignore it if still inside window.
+                    if !cursor_inside_window(app.main_hwnd)
+                        && !app.more_open
+                        && !app.hover_view_open
+                        && !app.seeking_drag
+                    {
                         app.start_hide_controls();
                     }
                 }
@@ -2029,55 +2528,101 @@ unsafe extern "system" fn main_wnd_proc(
                 if let Some(app) = cell.borrow_mut().as_mut() {
                     match wparam.0 {
                         TIMER_HIDE_CONTROLS => {
-                            unsafe { let _ = KillTimer(Some(hwnd), TIMER_HIDE_CONTROLS); }
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), TIMER_HIDE_CONTROLS);
+                            }
                             app.start_hide_controls();
                         }
                         TIMER_FADE_TICK => {
-                            let elapsed = app.fade_start.elapsed().as_millis() as f32;
-                            let t = (elapsed / metrics::FADE_MS as f32).clamp(0.0, 1.0);
-                            app.controls_alpha = app.fade_from + (app.fade_target - app.fade_from) * t;
-                            if t >= 1.0 {
-                                unsafe { let _ = KillTimer(Some(hwnd), TIMER_FADE_TICK); }
-                                if app.fade_target <= 0.01 {
-                                    app.controls_visible = false;
-                                    app.controls_alpha = 0.0;
-                                    app.focused_control = None;
+                            let mut keep = false;
+                            if app.fade_target != app.controls_alpha {
+                                let elapsed = app.fade_start.elapsed().as_millis() as f32;
+                                let t = (elapsed / metrics::FADE_MS as f32).clamp(0.0, 1.0);
+                                app.controls_alpha =
+                                    app.fade_from + (app.fade_target - app.fade_from) * t;
+                                if t >= 1.0 {
+                                    if app.fade_target <= 0.01 {
+                                        app.controls_visible = false;
+                                        app.controls_alpha = 0.0;
+                                        app.focused_control = None;
+                                    }
+                                    let (_, vh) = get_client_size(app.video_hwnd);
+                                    app.update_sub_scale(vh);
+                                } else {
+                                    keep = true;
                                 }
-                                let (_, vh) = get_client_size(app.video_hwnd);
-                                app.update_sub_scale(vh);
+                            }
+                            if let Some(t_start) = app.toast_fade_start {
+                                let t = (t_start.elapsed().as_millis() as f32
+                                    / metrics::FADE_MS as f32)
+                                    .clamp(0.0, 1.0);
+                                app.toast_alpha = 1.0 - t;
+                                if t >= 1.0 {
+                                    app.toast_text = None;
+                                    app.toast_alpha = 0.0;
+                                    app.toast_fade_start = None;
+                                } else {
+                                    keep = true;
+                                }
+                            }
+                            if !keep {
+                                unsafe {
+                                    let _ = KillTimer(Some(hwnd), TIMER_FADE_TICK);
+                                }
                             }
                             app.render_overlay_now();
                         }
                         TIMER_HOVER_OPEN => {
-                            unsafe { let _ = KillTimer(Some(hwnd), TIMER_HOVER_OPEN); }
-                            if app.hover_control == Some(ControlId::Playlist) && !app.panel_open && !app.more_open {
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), TIMER_HOVER_OPEN);
+                            }
+                            if app.hover_control == Some(ControlId::Playlist)
+                                && !app.panel_open
+                                && !app.more_open
+                            {
                                 app.hover_view_open = true;
                                 app.render_overlay_now();
                             }
                         }
                         TIMER_HOVER_CLOSE => {
-                            unsafe { let _ = KillTimer(Some(hwnd), TIMER_HOVER_CLOSE); }
-                            if !matches!(app.hover_control, Some(ControlId::HoverItem(_)) | Some(ControlId::Playlist)) {
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), TIMER_HOVER_CLOSE);
+                            }
+                            if !matches!(
+                                app.hover_control,
+                                Some(ControlId::HoverItem(_)) | Some(ControlId::Playlist)
+                            ) {
                                 app.hover_view_open = false;
                                 app.render_overlay_now();
                             }
                         }
                         TIMER_TOAST_FADE => {
-                            unsafe { let _ = KillTimer(Some(hwnd), TIMER_TOAST_FADE); }
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), TIMER_TOAST_FADE);
+                            }
                             if !app.toast_sticky {
-                                app.toast_text = None;
-                                app.toast_alpha = 0.0;
-                                app.render_overlay_now();
+                                if app.animations_enabled {
+                                    app.toast_fade_start = Some(Instant::now());
+                                    unsafe {
+                                        SetTimer(Some(hwnd), TIMER_FADE_TICK, 16, None);
+                                    }
+                                } else {
+                                    app.toast_text = None;
+                                    app.toast_alpha = 0.0;
+                                    app.render_overlay_now();
+                                }
                             }
                         }
                         TIMER_OPENING_GRACE => {
-                            unsafe { let _ = KillTimer(Some(hwnd), TIMER_OPENING_GRACE); }
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), TIMER_OPENING_GRACE);
+                            }
                             if app.time_secs < 0.05 && app.error.is_none() {
                                 app.show_controls();
                             }
                         }
                         TIMER_SAVE_RESUME => {
-                            if !app.paused {
+                            if !app.paused && app.resume_dirty {
                                 app.save_current_resume();
                             }
                         }
@@ -2094,7 +2639,11 @@ unsafe extern "system" fn main_wnd_proc(
                     handled = app.handle_key_down(wparam.0 as u32, lparam);
                 }
             });
-            if handled { LRESULT(0) } else { unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) } }
+            if handled {
+                LRESULT(0)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
         }
         WM_KEYUP | WM_SYSKEYUP => {
             if wparam.0 as u32 == VK_MENU.0 as u32 {
@@ -2111,11 +2660,28 @@ unsafe extern "system" fn main_wnd_proc(
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut()
                     && app.panel_edit_mode
-                    && let Some(ch) = char::from_u32(wparam.0 as u32)
-                    && !ch.is_control()
                 {
-                    app.panel_edit_name.push(ch);
-                    app.render_panel_now();
+                    let code = wparam.0 as u16;
+                    if (0xD800..=0xDBFF).contains(&code) {
+                        app.pending_high_surrogate = Some(code);
+                    } else if (0xDC00..=0xDFFF).contains(&code) {
+                        if let Some(hi) = app.pending_high_surrogate.take() {
+                            let cp =
+                                0x10000 + (((hi as u32 - 0xD800) << 10) | (code as u32 - 0xDC00));
+                            if let Some(ch) = char::from_u32(cp) {
+                                app.panel_edit_name.push(ch);
+                                app.render_panel_now();
+                            }
+                        }
+                    } else {
+                        app.pending_high_surrogate = None;
+                        if let Some(ch) = char::from_u32(code as u32)
+                            && !ch.is_control()
+                        {
+                            app.panel_edit_name.push(ch);
+                            app.render_panel_now();
+                        }
+                    }
                 }
             });
             LRESULT(0)
@@ -2128,42 +2694,19 @@ unsafe extern "system" fn main_wnd_proc(
             });
             LRESULT(0)
         }
-        0x0233 => {
-            // WM_DROPFILES (PLY-6)
-            let hdrop = HDROP(wparam.0 as *mut _);
-            let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
-            let mut paths = Vec::new();
-            for i in 0..count {
-                let len = unsafe { DragQueryFileW(hdrop, i, None) };
-                if len > 0 {
-                    let mut buf = vec![0u16; len as usize + 1];
-                    unsafe { DragQueryFileW(hdrop, i, Some(&mut buf)); }
-                    let s = String::from_utf16_lossy(&buf[..len as usize]);
-                    paths.push(PathBuf::from(s));
-                }
-            }
-            unsafe { DragFinish(hdrop); }
-            if !paths.is_empty() {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
-                        app.open_path(&paths[0], false);
-                        if paths.len() > 1 {
-                            let pid = app.lib.active_playlist().id.clone();
-                            app.lib.add_files(&pid, &paths[1..]);
-                            let _ = library::save_library(&app.lib.to_data());
-                        }
-                        app.render_all();
-                    }
-                });
-            }
+        WM_DROPFILES_MSG => {
+            handle_drop_hdrop(HDROP(wparam.0 as *mut _));
             LRESULT(0)
         }
         WM_CLOSE => {
             APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().as_mut() {
+                    app.cancel.store(true, Ordering::Relaxed);
                     app.save_current_resume();
                     let mut rc = RECT::default();
-                    unsafe { let _ = GetWindowRect(hwnd, &mut rc); }
+                    unsafe {
+                        let _ = GetWindowRect(hwnd, &mut rc);
+                    }
                     let wr = WindowRect {
                         x: rc.left,
                         y: rc.top,
@@ -2176,14 +2719,21 @@ unsafe extern "system" fn main_wnd_proc(
                         app.settings.main_rect = Some(wr);
                     }
                     app.persist_settings();
-                    app.mpv.take(); // Cleanly destroy libmpv before HWND vanishes (PRF-7).
+                    if let Some(ref mut mpv) = app.mpv {
+                        mpv.shutdown();
+                    }
+                    app.mpv.take();
                 }
             });
-            unsafe { let _ = DestroyWindow(hwnd); }
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
-            unsafe { PostQuitMessage(0); }
+            unsafe {
+                PostQuitMessage(0);
+            }
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -2206,7 +2756,9 @@ fn register_class(hinst: HINSTANCE, name: PCWSTR, proc_fn: WNDPROC, bg: HBRUSH, 
         lpszClassName: name,
         ..Default::default()
     };
-    unsafe { RegisterClassExW(&wc); }
+    unsafe {
+        RegisterClassExW(&wc);
+    }
 }
 
 fn main() {
@@ -2218,10 +2770,34 @@ fn main() {
     let black_brush = unsafe { CreateSolidBrush(COLORREF(0x000000)) };
     let panel_brush = unsafe { CreateSolidBrush(COLORREF(0x161616)) };
 
-    register_class(hinst, w!("VPlayerMain"), Some(main_wnd_proc), black_brush, false);
-    register_class(hinst, w!("VPlayerVideo"), Some(video_subclass_proc), black_brush, true);
-    register_class(hinst, w!("VPlayerOverlay"), Some(overlay_wnd_proc), HBRUSH(ptr::null_mut()), false);
-    register_class(hinst, w!("VPlayerPanel"), Some(panel_wnd_proc), panel_brush, false);
+    register_class(
+        hinst,
+        w!("VPlayerMain"),
+        Some(main_wnd_proc),
+        black_brush,
+        false,
+    );
+    register_class(
+        hinst,
+        w!("VPlayerVideo"),
+        Some(video_wnd_proc),
+        black_brush,
+        true,
+    );
+    register_class(
+        hinst,
+        w!("VPlayerOverlay"),
+        Some(overlay_wnd_proc),
+        HBRUSH(ptr::null_mut()),
+        false,
+    );
+    register_class(
+        hinst,
+        w!("VPlayerPanel"),
+        Some(panel_wnd_proc),
+        panel_brush,
+        false,
+    );
 
     let settings = library::load_settings();
     let lang = settings
@@ -2231,7 +2807,12 @@ fn main() {
     lib.now_playing.name = strings(lang).now_playing.to_string();
 
     let (win_x, win_y, win_w, win_h) = if let Some(ref mr) = settings.main_rect {
-        (mr.x, mr.y, mr.width.max(metrics::MIN_WINDOW_W), mr.height.max(metrics::MIN_WINDOW_H))
+        (
+            mr.x,
+            mr.y,
+            mr.width.max(metrics::MIN_WINDOW_W),
+            mr.height.max(metrics::MIN_WINDOW_H),
+        )
     } else {
         let mut r = RECT {
             left: 0,
@@ -2240,7 +2821,13 @@ fn main() {
             bottom: 720,
         };
         unsafe {
-            let _ = AdjustWindowRectEx(&mut r, WS_OVERLAPPEDWINDOW, false, Default::default());
+            let _ = AdjustWindowRectExForDpi(
+                &mut r,
+                WS_OVERLAPPEDWINDOW,
+                false,
+                Default::default(),
+                96,
+            );
         }
         (100, 80, r.right - r.left, r.bottom - r.top)
     };
@@ -2262,8 +2849,6 @@ fn main() {
         )
     }
     .expect("create main window");
-
-    unsafe { DragAcceptFiles(main_hwnd, true); }
 
     let (cw, ch) = get_client_size(main_hwnd);
     let video_hwnd = unsafe {
@@ -2320,6 +2905,17 @@ fn main() {
     }
     .expect("create overlay window");
 
+    // Accept drag-and-drop on every surface (PLY-6).
+    unsafe {
+        DragAcceptFiles(main_hwnd, true);
+        DragAcceptFiles(video_hwnd, true);
+        DragAcceptFiles(panel_hwnd, true);
+        DragAcceptFiles(overlay_hwnd, true);
+        // Show and size main_hwnd + video_hwnd BEFORE initializing libmpv so vo=gpu-next gets valid dimensions!
+        let _ = ShowWindow(main_hwnd, SW_SHOW);
+        let _ = UpdateWindow(main_hwnd);
+    }
+
     let d2d = D2DContext::new().expect("init Direct2D");
     let overlay_surf = LayeredSurface::new(&d2d.factory, cw, ch).expect("init layered surface");
     let mpv = MpvPlayer::new(video_hwnd, main_hwnd).ok();
@@ -2345,14 +2941,20 @@ fn main() {
         current_kind: MediaKind::Video,
         paused: true,
         time_secs: 0.0,
+        last_drawn_sec: u64::MAX,
+        last_drawn_seek_px: -1,
         duration_secs: 0.0,
         video_w: 0,
         video_h: 0,
         audio_tracks: Vec::new(),
         sub_tracks: Vec::new(),
+        file_loaded: false,
         applied_preferred_audio: false,
         subs_scan_done: false,
+        pending_sidecar_subs: Vec::new(),
+        eof_handled: false,
         playback_started_for_thumbs: false,
+        resume_dirty: false,
         error: None,
         controls_visible: false,
         controls_alpha: 0.0,
@@ -2369,6 +2971,8 @@ fn main() {
         more_open: false,
         more_page: MorePage::Root,
         more_scroll: 0.0,
+        more_max_scroll: 0.0,
+        more_menu_rect: None,
         hover_view_open: false,
         panel_open: false,
         panel_picker_open: false,
@@ -2376,6 +2980,7 @@ fn main() {
         panel_edit_mode: false,
         panel_edit_name: String::new(),
         panel_scroll: 0.0,
+        panel_max_scroll: 0.0,
         panel_hover: None,
         popup_mode: false,
         popup_on_top: PopupOnTop::WhilePlaying,
@@ -2384,9 +2989,9 @@ fn main() {
         saved_placement: None,
         alt_held: false,
         alt_pre_speed: 1.0,
-        alt_cancelled: false,
         overlay_hits: Vec::new(),
         panel_hits: Vec::new(),
+        cancel: Arc::new(AtomicBool::new(false)),
         subs_tx,
         subs_rx,
         thumb_tx,
@@ -2394,29 +2999,22 @@ fn main() {
         thumbs_queued: HashSet::new(),
         thumb_worker_busy: false,
         animations_enabled: check_animations_enabled(),
-        tracking_mouse: false,
+        tracking_video_mouse: false,
+        tracking_overlay_mouse: false,
+        pending_high_surrogate: None,
     };
 
     APP.with(|cell| *cell.borrow_mut() = Some(app));
 
     unsafe {
-        let _ = ShowWindow(main_hwnd, SW_SHOW);
-        let _ = ShowWindow(main_hwnd, SW_RESTORE);
         SetTimer(Some(main_hwnd), TIMER_SAVE_RESUME, 5000, None);
     }
 
-    // Open file/folder passed on command line (double-click association).
-    let cli_args: Vec<String> = std::env::args().skip(1).collect();
+    let cli_args: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     APP.with(|cell| {
         if let Some(app) = cell.borrow_mut().as_mut() {
-            if let Some(first) = cli_args.first() {
-                let p = PathBuf::from(first);
-                app.open_path(&p, false);
-                if cli_args.len() > 1 {
-                    let extras: Vec<PathBuf> = cli_args[1..].iter().map(PathBuf::from).collect();
-                    let pid = app.lib.active_playlist().id.clone();
-                    app.lib.add_files(&pid, &extras);
-                }
+            if !cli_args.is_empty() {
+                app.open_paths(&cli_args);
             } else {
                 app.sync_child_windows();
             }

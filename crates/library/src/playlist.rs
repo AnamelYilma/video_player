@@ -89,6 +89,14 @@ impl Library {
 
     /// Toggle Auto playlist grouping for `Now playing` while preserving manually added files (`LST-3`).
     pub fn set_auto_playlist(&mut self, enabled: bool) {
+        if self.auto_anchor.is_some()
+            && !enabled
+            && self.active_playlist_id == NOW_PLAYING_ID
+            && let Some(pos) = self.current_index
+            && let Some(cur) = self.now_playing.items.get(pos)
+        {
+            self.auto_anchor = Some(cur.path.clone());
+        }
         let Some(anchor) = self.auto_anchor.clone() else {
             return;
         };
@@ -497,8 +505,9 @@ impl Library {
         let dur = duration_secs.max(0.0);
         let key = normalize_path_key(path);
 
-        let is_finished =
-            dur > 0.0 && ((dur - pos) <= FINISHED_REMAINING_SECS || (pos / dur) >= FINISHED_RATIO);
+        let is_finished = dur > 0.0
+            && ((dur > 30.0 && (dur - pos) <= FINISHED_REMAINING_SECS)
+                || (pos / dur) >= FINISHED_RATIO);
         if is_finished {
             self.resume.insert(
                 key,
