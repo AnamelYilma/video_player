@@ -1,0 +1,7 @@
+Sun Player uses libmpv (libmpv-2.dll) to play media.
+
+libmpv is free software under the GNU Lesser General Public License, version 2.1 or later.
+Source code: https://github.com/mpv-player/mpv
+Licence text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+
+You may replace libmpv-2.dll in this folder with your own build.
