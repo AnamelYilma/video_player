@@ -24,7 +24,20 @@
 - Registered `video_wnd_proc` directly as `VPlayerVideo`'s window class proc instead of calling `SetWindowLongPtrW(GWLP_WNDPROC)` on itself, eliminating a self-recursion crash (`0xC000041D`).
 - `ShowWindow(main_hwnd, SW_SHOW)` runs before `MpvPlayer::new` so `vo=gpu-next` receives valid window dimensions immediately.
 
-## 5. Long Paths & Atomic Storage
+## 5. Window Messages While `App` Is Borrowed
+
+- Win32 calls such as `SetWindowPos` send messages back into our window procs. Window procs use `try_borrow_mut` and skip those nested messages; callers run `sync_child_windows` afterwards. A plain `borrow_mut` crashed pop-up and full screen (`0xC0000409`).
+- File dialogs run their own message loop, so they open from `WM_OPEN_DIALOG` with `App` released.
+- `DestroyWindow` uninitialises COM on the UI thread, so `App` is dropped before it.
+- Windows sends `WM_MOUSEMOVE` without movement when the overlay hides. Only a changed pointer position shows the controls.
+
+## 6. Long Paths & Atomic Storage
 
 - Embedded `crates/app/app.manifest` with `<longPathAware>true</longPathAware>`.
 - Settings and library writes use PID-scoped `.tmp` -> `sync_all()` -> `rename()` with brief retry on `PermissionDenied`.
+
+## 7. Installer: Inno Setup, per user
+- Per-user install needs no administrator password. One script file and nothing extra inside the app.
+- An MSIX package was not chosen: Windows refuses to install one without a trusted signing certificate.
+- Windows does not let an installer make itself the default player, so setup opens the Default apps page instead.
+- The compiler runtime is linked into the exe and the C library comes from Windows 10+ (`.cargo/config.toml`), so a new PC needs no Visual C++ package and the exe stays under 0.5 MB.
