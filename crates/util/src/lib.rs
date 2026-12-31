@@ -583,7 +583,8 @@ mod tests {
         assert_eq!(step_speed(1.0, 0.5), 1.5);
         assert_eq!(step_speed(1.0, -0.5), 0.5);
         assert_eq!(step_speed(0.5, -0.5), 0.5);
-        assert_eq!(step_speed(4.0, 0.5), 4.0);
+        assert_eq!(step_speed(4.0, 0.5), 4.5);
+        assert_eq!(step_speed(8.0, 0.5), 8.0);
         assert_eq!(step_speed(1.2, 0.5), 1.5);
 
         assert_eq!(toggle_z_speed(1.0, 2.0), (2.0, 2.0));
