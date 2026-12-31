@@ -1,4 +1,7 @@
 use contracts::metrics;
+use windows::Win32::UI::WindowsAndMessaging::{
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HitRect {
@@ -29,6 +32,9 @@ pub enum ControlId {
     Fullscreen,
     PopupWindow,
     PopupClose,
+    WinMinimize,
+    WinMaximize,
+    WinClose,
     EmptyAddFolder,
     EmptySelectFiles,
     MoreRow(usize),
@@ -81,7 +87,7 @@ pub struct MainLayout {
     pub play_btn: HitRect,
     pub next_btn: Option<HitRect>,
     pub vol_btn: HitRect,
-    pub time_pill: HitRect,
+    pub time_pill: Option<HitRect>,
     pub right_group: HitRect,
     pub playlist_btn: HitRect,
     pub popup_btn: HitRect,
@@ -115,11 +121,10 @@ impl MainLayout {
 
         let time_pad = 18.0 * s;
         let time_w = (time_text_w + time_pad * 2.0).max(80.0 * s);
-        let time_pill = HitRect::new(x, row_y, time_w, btn);
-
         let group_pad = 6.0 * s;
         let group_w = group_pad * 2.0 + btn * 4.0;
         let group_x = w - side - group_w;
+        let time_pill = (x + time_w + gap <= group_x).then(|| HitRect::new(x, row_y, time_w, btn));
         let right_group = HitRect::new(group_x, row_y, group_w, btn);
         let playlist_btn = HitRect::new(group_x + group_pad, row_y, btn, btn);
         let popup_btn = HitRect::new(group_x + group_pad + btn, row_y, btn, btn);
@@ -207,7 +212,35 @@ impl PopupLayout {
     }
 }
 
+/// Which edge or corner of a `w` x `h` window the client point resizes. A corner is a full
+/// square, except over a control, where only the thin edge resizes and the control stays usable.
+pub fn resize_edge(x: i32, y: i32, w: i32, h: i32, s: f32, over_control: bool) -> Option<u32> {
+    let edge = (metrics::RESIZE_EDGE * s).round() as i32;
+    let corner = (metrics::RESIZE_CORNER * s).round() as i32;
+    let (left, right) = (x < corner, x >= w - corner);
+    let (top, bottom) = (y < corner, y >= h - corner);
+    let in_edge = x < edge || x >= w - edge || y < edge || y >= h - edge;
+    let in_corner = (left || right) && (top || bottom);
+    if !in_edge && (!in_corner || over_control) {
+        return None;
+    }
+    Some(match (left, right, top, bottom) {
+        (true, _, true, _) => HTTOPLEFT,
+        (_, true, true, _) => HTTOPRIGHT,
+        (true, _, _, true) => HTBOTTOMLEFT,
+        (_, true, _, true) => HTBOTTOMRIGHT,
+        (true, ..) => HTLEFT,
+        (_, true, ..) => HTRIGHT,
+        (_, _, true, _) => HTTOP,
+        _ => HTBOTTOM,
+    })
+}
+
 pub fn panel_width_px(win_w_px: i32, s: f32) -> i32 {
+    // Too narrow for the panel and the controls side by side: the panel takes the whole window.
+    if (win_w_px as f32) < metrics::NARROW_HIDE_NEXT_W * s {
+        return win_w_px;
+    }
     let min_px = (metrics::PANEL_MIN_W * s).round() as i32;
     let frac_px = (win_w_px as f32 * metrics::PANEL_WIDTH_FRAC).round() as i32;
     frac_px.max(min_px).min((win_w_px as f32 * 0.65) as i32)
@@ -223,6 +256,14 @@ mod tests {
         assert!(wide.next_btn.is_some());
         let narrow = MainLayout::compute(600.0, 360.0, 1.0, 90.0);
         assert!(narrow.next_btn.is_none());
+        assert!(narrow.time_pill.is_some());
+        // Smallest window: the time goes, and the buttons do not overlap.
+        let min = MainLayout::compute(metrics::MIN_WINDOW_W as f32, 240.0, 1.0, 90.0);
+        assert!(min.time_pill.is_none());
+        assert!(min.vol_btn.x + min.vol_btn.w <= min.right_group.x);
+        let pop = PopupLayout::compute(metrics::POPUP_MIN_W as f32, 126.0, 1.0, 120.0);
+        assert!(pop.play_btn.x + pop.play_btn.w <= pop.right_group.x);
+        assert!(pop.right_group.x + pop.right_group.w <= metrics::POPUP_MIN_W as f32);
     }
 
     #[test]
@@ -234,9 +275,34 @@ mod tests {
     }
 
     #[test]
-    fn panel_respects_min_240() {
-        assert_eq!(panel_width_px(900, 1.0), 240);
-        assert_eq!(panel_width_px(1600, 1.0), 320);
-        assert_eq!(panel_width_px(1600, 1.5), 360); // min 240*1.5 = 360 > 320
+    fn resize_edges_and_corners() {
+        let at = |x, y| resize_edge(x, y, 1000, 600, 1.0, false);
+        assert_eq!(at(500, 300), None);
+        assert_eq!(at(15, 300), None);
+        assert_eq!(at(3, 300), Some(HTLEFT));
+        assert_eq!(at(996, 300), Some(HTRIGHT));
+        assert_eq!(at(500, 2), Some(HTTOP));
+        assert_eq!(at(500, 597), Some(HTBOTTOM));
+        assert_eq!(at(20, 2), Some(HTTOPLEFT));
+        assert_eq!(at(998, 20), Some(HTTOPRIGHT));
+        assert_eq!(at(3, 580), Some(HTBOTTOMLEFT));
+        assert_eq!(at(980, 598), Some(HTBOTTOMRIGHT));
+        assert_eq!(at(970, 570), Some(HTBOTTOMRIGHT));
+        assert_eq!(at(960, 560), None);
+        assert_eq!(at(1005, 598), Some(HTBOTTOMRIGHT)); // just outside
+        assert_eq!(resize_edge(970, 570, 1000, 600, 1.0, true), None);
+        assert_eq!(
+            resize_edge(995, 570, 1000, 600, 1.0, true),
+            Some(HTBOTTOMRIGHT)
+        );
+        assert_eq!(resize_edge(14, 300, 1000, 600, 1.5, false), Some(HTLEFT));
+    }
+
+    #[test]
+    fn panel_respects_min_width() {
+        assert_eq!(panel_width_px(900, 1.0), 300);
+        assert_eq!(panel_width_px(400, 1.0), 400);
+        assert_eq!(panel_width_px(1600, 1.0), 400);
+        assert_eq!(panel_width_px(1600, 1.5), 450); // min 300*1.5 = 450 > 400
     }
 }
