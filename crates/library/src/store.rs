@@ -218,6 +218,7 @@ fn settings_to_json(s: &Settings) -> Json {
         "main_rect".into(),
         s.main_rect.as_ref().map_or(Json::Null, rect_to_json),
     );
+    m.insert("main_maximized".into(), Json::Bool(s.main_maximized));
     m.insert(
         "language_override".into(),
         match s.language_override {
@@ -275,6 +276,9 @@ fn settings_from_json(json: &Json) -> Settings {
     }
     s.popup_rect = json.get("popup_rect").and_then(rect_from_json);
     s.main_rect = json.get("main_rect").and_then(rect_from_json);
+    if let Some(v) = json.get("main_maximized").and_then(Json::as_bool) {
+        s.main_maximized = v;
+    }
     s.language_override = match json.get("language_override").and_then(Json::as_str) {
         Some("en") => Some(Language::English),
         Some("am") => Some(Language::Amharic),
@@ -515,6 +519,7 @@ mod tests {
                 width: 480,
                 height: 270,
             }),
+            main_maximized: true,
             main_rect: Some(WindowRect {
                 x: 10,
                 y: 20,
