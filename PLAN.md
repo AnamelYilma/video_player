@@ -20,8 +20,8 @@ Status: v1 build plan. `PRD.md` wins on behaviour, this file on technology, `DES
     - When nothing is visible (controls hidden, no menu, no toast, no error/empty/music), `overlay_hwnd` is hidden (`SW_HIDE`) so zero extra pixels are drawn or captured (`UI-1`).
     - 200 ms linear opacity fade uses `SourceConstantAlpha` without redrawing surfaces.
     - Alpha = 0 pixels pass mouse clicks straight through to the video.
-  - Playlist side panel (width >= 800): opaque sibling child window (`panel_hwnd`) on the right side (`max(240, 20% of width)`), drawn with Direct2D. `video_hwnd` shrinks to the remaining width so the panel never covers the video. Under 800 wide, the panel lies over the video.
-  - Pop-up view: the same top-level window switches between `WS_OVERLAPPEDWINDOW` and borderless `WS_POPUP`. Playback never restarts. `WM_SIZING` locks aspect ratio (min 320 wide).
+  - Playlist side panel (width >= 800): opaque sibling child window (`panel_hwnd`) on the right side (`max(300, 25% of width)`), drawn with Direct2D. `video_hwnd` shrinks to the remaining width so the panel never covers the video. Under 800 wide, the panel lies over the video.
+  - Pop-up view: the same top-level window switches between `WS_OVERLAPPEDWINDOW` and borderless `WS_POPUP`. Playback never restarts. `WM_SIZING` locks aspect ratio (min 224 wide).
 - Subtitles: rendered natively by `libmpv` with `sub-ass-override=no` (styled ASS/SSA keep their own style). Margin switches between 32 and 92 logical units when controls show/hide.
 - Thumbnails: generated one at a time on a lowest-priority background thread only after playback starts, using a temporary `libmpv` instance (`ao=null`, `vo=image`, 208×117 PNG at 10% duration). Cached in `%LOCALAPPDATA%\video-player\thumbnails\`. Loaded via WIC only while the side panel is open; released when closed.
 
@@ -39,7 +39,7 @@ All writes are crash-safe: write to `.tmp`, `sync_all`, then atomic replace (`re
 | Key | Action |
 |---|---|
 | `Space` / `K` | Play / Pause |
-| `C` | Speed +0.5 (max 4.0) |
+| `C` | Speed +0.5 (max 8.0) |
 | `X` | Speed −0.5 (min 0.5) |
 | `Z` | Toggle between 1.0 and last non-1.0 speed |
 | Hold `Alt` | Temporary last non-1.0 speed (default 2.0); ends on release or any other key (`Alt+Tab`, `Alt+F4` still work) |
@@ -48,6 +48,7 @@ All writes are crash-safe: write to `.tmp`, `sync_all`, then atomic replace (`re
 | `M` | Mute / unmute |
 | `A` | Cycle audio language track without stopping |
 | `S` | Cycle subtitle track (Off + tracks) |
+| `9` / `0` | Video light +20% / −20% (100%–200%) |
 | `B` | Cycle Video light (100%–200%, step 20%) |
 | `N` | Next item in playlist |
 | `P` | Toggle pop-up view |
