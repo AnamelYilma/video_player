@@ -25,18 +25,18 @@ pub mod colors {
 
 /// Logical size and timing constants from DESIGN.md.
 pub mod metrics {
-    pub const MIN_WINDOW_W: i32 = 560;
-    pub const MIN_WINDOW_H: i32 = 320;
+    pub const MIN_WINDOW_W: i32 = 360;
+    pub const MIN_WINDOW_H: i32 = 240;
     pub const NARROW_HIDE_NEXT_W: f32 = 640.0;
     pub const PANEL_OVERLAY_THRESHOLD_W: f32 = 800.0;
-    pub const PANEL_MIN_W: f32 = 240.0;
-    pub const PANEL_WIDTH_FRAC: f32 = 0.20;
+    pub const PANEL_MIN_W: f32 = 300.0;
+    pub const PANEL_WIDTH_FRAC: f32 = 0.25;
     pub const PANEL_HEADER_H: f32 = 52.0;
     pub const PANEL_FOOTER_H: f32 = 52.0;
-    pub const PANEL_ITEM_VIDEO_H: f32 = 76.0;
+    pub const PANEL_ITEM_VIDEO_H: f32 = 72.0;
     pub const PANEL_ITEM_MUSIC_H: f32 = 44.0;
-    pub const THUMB_W: f32 = 104.0;
-    pub const THUMB_H: f32 = 59.0;
+    pub const THUMB_W: f32 = 80.0;
+    pub const THUMB_H: f32 = 45.0;
     pub const THUMB_PX_W: u32 = 208;
     pub const THUMB_PX_H: u32 = 117;
 
@@ -51,6 +51,10 @@ pub mod metrics {
     pub const SEEKBAR_HIT_H: f32 = 24.0;
     pub const CONTROLS_BOTTOM: f32 = 12.0;
     pub const CONTROLS_SIDE: f32 = 16.0;
+    pub const RESIZE_EDGE: f32 = 12.0;
+    pub const RESIZE_CORNER: f32 = 32.0;
+    /// Window buttons plus the space above them; the rest of the strip moves the window.
+    pub const TITLE_STRIP_H: f32 = 56.0;
 
     pub const MORE_MENU_W: f32 = 312.0;
     pub const MORE_MENU_BOTTOM: f32 = 92.0;
@@ -62,7 +66,7 @@ pub mod metrics {
 
     pub const POPUP_DEFAULT_W: i32 = 480;
     pub const POPUP_DEFAULT_MARGIN: i32 = 40;
-    pub const POPUP_MIN_W: i32 = 320;
+    pub const POPUP_MIN_W: i32 = 224;
     pub const POPUP_HIDE_LABEL_W: f32 = 400.0;
 
     pub const HIDE_DELAY_MS: u64 = 2500;
@@ -73,7 +77,7 @@ pub mod metrics {
     pub const OPENING_GRACE_MS: u64 = 1000;
 
     pub const SPEED_MIN: f64 = 0.5;
-    pub const SPEED_MAX: f64 = 4.0;
+    pub const SPEED_MAX: f64 = 8.0;
     pub const SPEED_STEP: f64 = 0.5;
     pub const VOLUME_MIN: i32 = 0;
     pub const VOLUME_MAX: i32 = 200;
@@ -84,7 +88,7 @@ pub mod metrics {
     pub const SEEK_STEP_SECS: f64 = 5.0;
 }
 
-/// All 16 icons in `design/icons/`.
+/// All 19 icons in `design/icons/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IconId {
     Play,
@@ -103,6 +107,9 @@ pub enum IconId {
     Down,
     Up,
     Plus,
+    Minimize,
+    Maximize,
+    Restore,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -176,6 +183,7 @@ pub struct Settings {
     pub play_next: bool,
     pub popup_rect: Option<WindowRect>,
     pub main_rect: Option<WindowRect>,
+    pub main_maximized: bool,
     pub language_override: Option<Language>,
 }
 
@@ -194,6 +202,7 @@ impl Default for Settings {
             play_next: true,
             popup_rect: None,
             main_rect: None,
+            main_maximized: false,
             language_override: None,
         }
     }
