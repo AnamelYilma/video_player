@@ -8,7 +8,7 @@ use contracts::{
 use std::path::Path;
 use text::{Strings, on_off_label, popup_mode_label, repeat_label};
 use util::{format_lang_label, format_light, format_speed, format_time, snap_px};
-use windows::Foundation::Numerics::Vector2 as D2D_POINT_2F;
+use windows::Foundation::Numerics::{Matrix3x2, Vector2 as D2D_POINT_2F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE,
     D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT, ID2D1DeviceContext, ID2D1RenderTarget,
@@ -25,6 +25,7 @@ pub struct RenderState<'a> {
     pub popup_mode: bool,
     pub popup_on_top: PopupOnTop,
     pub fullscreen: bool,
+    pub maximized: bool,
     pub paused: bool,
     pub time_secs: f64,
     pub duration_secs: f64,
@@ -245,6 +246,68 @@ fn draw_seekbar(
     }
 }
 
+/// Minimise, maximise and close, top right (DESIGN.md §6).
+fn draw_window_buttons(
+    d2d: &D2DContext,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    w: f32,
+    st: &RenderState<'_>,
+    a: f32,
+    hits: &mut Vec<HitZone<ControlId>>,
+) {
+    let s = st.scale;
+    let btn = metrics::BTN_SIZE * s;
+    let pad = 6.0 * s;
+    let group_w = btn * 3.0 + pad * 2.0;
+    let x = w - metrics::CONTROLS_SIDE * s - group_w;
+    let y = metrics::CONTROLS_BOTTOM * s;
+    let radius = metrics::BTN_RADIUS * s;
+    fill_rounded(
+        rt,
+        brush,
+        HitRect::new(x, y, group_w, btn),
+        radius,
+        colors::BLACK,
+        colors::SHAPE_ALPHA * a,
+    );
+    let max_icon = if st.maximized {
+        IconId::Restore
+    } else {
+        IconId::Maximize
+    };
+    for (i, (id, icon)) in [
+        (ControlId::WinMinimize, IconId::Minimize),
+        (ControlId::WinMaximize, max_icon),
+        (ControlId::WinClose, IconId::Close),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = HitRect::new(x + pad + btn * i as f32, y, btn, btn);
+        if st.hover_control == Some(id) {
+            fill_rounded(rt, brush, r, radius, colors::WHITE, colors::HOVER_ALPHA * a);
+        }
+        unsafe {
+            brush.SetColor(&hex_color(colors::WHITE, a));
+        }
+        draw_icon(
+            &d2d.factory,
+            rt,
+            brush,
+            &d2d.stroke_style,
+            icon,
+            r.x + btn * 0.5,
+            r.y + btn * 0.5,
+            metrics::ICON_PANEL_PX * s,
+        );
+        if st.focused_control == Some(id) {
+            draw_focus_ring(rt, brush, r, radius, s);
+        }
+        hits.push(HitZone { rect: r, id });
+    }
+}
+
 /// Renders the overlay. Returns `(more_max_scroll, more_menu_rect)` for scroll clamping & subtitle overlap check.
 #[allow(clippy::too_many_arguments)]
 pub fn render_overlay(
@@ -331,7 +394,10 @@ pub fn render_overlay(
     } else if st.empty_state {
         fill_rect(rt, brush, HitRect::new(0.0, 0.0, w, h), colors::BLACK, 1.0);
         let cy = h * 0.5;
-        if let Some(ref tf) = font_18_sb {
+        // In a very low window the title would touch the window buttons.
+        if cy >= (86.0 + metrics::TITLE_STRIP_H) * s
+            && let Some(ref tf) = font_18_sb
+        {
             d2d.draw_text(
                 rt,
                 brush,
@@ -451,6 +517,17 @@ pub fn render_overlay(
     }
 
     let a = st.controls_alpha.clamp(0.0, 1.0);
+    // These screens have no picture to keep clean, so the window can always be closed from them.
+    let window_a = if st.empty_state || st.error.is_some() {
+        1.0
+    } else if st.controls_visible {
+        a
+    } else {
+        0.0
+    };
+    if window_a > 0.01 && !st.popup_mode && !st.fullscreen {
+        draw_window_buttons(d2d, rt, brush, w, st, window_a, hits);
+    }
     if !st.controls_visible || a <= 0.01 {
         return (0.0, None);
     }
@@ -749,26 +826,21 @@ pub fn render_overlay(
         });
     }
 
-    fill_rounded(
-        rt,
-        brush,
-        layout.time_pill,
-        22.0 * s,
-        colors::BLACK,
-        colors::SHAPE_ALPHA * a,
-    );
-    if let Some(ref tf) = font_15_c {
+    if let (Some(pill), Some(tf)) = (layout.time_pill, font_15_c.as_ref()) {
+        fill_rounded(
+            rt,
+            brush,
+            pill,
+            22.0 * s,
+            colors::BLACK,
+            colors::SHAPE_ALPHA * a,
+        );
         d2d.draw_text(
             rt,
             brush,
             &time_str,
             tf,
-            rect_f(
-                layout.time_pill.x,
-                layout.time_pill.y,
-                layout.time_pill.w,
-                layout.time_pill.h,
-            ),
+            rect_f(pill.x, pill.y, pill.w, pill.h),
             hex_color(colors::WHITE, a),
             true,
         );
@@ -977,10 +1049,10 @@ fn more_page_choices(st: &RenderState<'_>) -> (&'static str, Vec<(String, bool)>
         MorePage::Root => ("", vec![]),
         MorePage::Speed => {
             let mut v = Vec::new();
-            let mut sp = 0.5_f64;
-            while sp <= 4.01 {
+            let mut sp = metrics::SPEED_MIN;
+            while sp <= metrics::SPEED_MAX {
                 v.push((format_speed(sp), (st.settings.speed - sp).abs() < 0.01));
-                sp += 0.5;
+                sp += metrics::SPEED_STEP;
             }
             (st.s.speed, v)
         }
@@ -1295,7 +1367,8 @@ pub fn render_side_panel(
     let font_15 = d2d.text_format(st.lang, 15.0 * s, false, HAlign::Left);
     let font_15_sb = d2d.text_format(st.lang, 15.0 * s, true, HAlign::Left);
     let font_15_r = d2d.text_format(st.lang, 15.0 * s, false, HAlign::Right);
-    let font_13 = d2d.text_format(st.lang, 13.0 * s, false, HAlign::Left);
+    let font_14 = d2d.text_format(st.lang, 14.0 * s, false, HAlign::Left);
+    let font_11 = d2d.text_format(st.lang, 11.0 * s, false, HAlign::Center);
 
     // Preload visible thumbnails using exact per-item row height.
     let mut loaded_thumbs = Vec::new();
@@ -1481,6 +1554,8 @@ pub fn render_side_panel(
                             let params = D2D1_LAYER_PARAMETERS1 {
                                 contentBounds: rect_f(tr.x, tr.y, tr.w, tr.h),
                                 geometricMask: unsafe { std::mem::transmute_copy(geo) },
+                                // The default is all zeros, which hides everything in the layer.
+                                maskTransform: Matrix3x2::identity(),
                                 opacity: 1.0,
                                 ..Default::default()
                             };
@@ -1524,15 +1599,37 @@ pub fn render_side_panel(
                         }
                     }
 
+                    if let (Some(dur), Some(tf)) = (item.duration_secs, font_11.as_ref()) {
+                        let label = format_time(dur);
+                        let bw = d2d.measure_text_width(&label, tf, true).ceil() + 8.0 * s;
+                        let bh = 16.0 * s;
+                        let badge = HitRect::new(
+                            tr.x + tw - bw - 4.0 * s,
+                            tr.y + th - bh - 5.0 * s,
+                            bw,
+                            bh,
+                        );
+                        fill_rounded(&rt, brush, badge, 4.0 * s, colors::BLACK, 0.75);
+                        d2d.draw_text(
+                            &rt,
+                            brush,
+                            &label,
+                            tf,
+                            rect_f(badge.x, badge.y, badge.w, badge.h),
+                            hex_color(colors::TEXT_1, 1.0),
+                            true,
+                        );
+                    }
+
                     let text_x = tx + tw + 12.0 * s;
                     let text_w = (w - text_x - right_reserve).max(1.0);
-                    if let Some(ref tf) = font_15 {
-                        d2d.draw_text(
+                    if let Some(ref tf) = font_14 {
+                        d2d.draw_text_wrapped(
                             &rt,
                             brush,
                             &item.name,
                             tf,
-                            rect_f(text_x, y + 16.0 * s, text_w, 22.0 * s),
+                            rect_f(text_x, y + 6.0 * s, text_w, row_h - 12.0 * s),
                             hex_color(
                                 if is_cur {
                                     colors::ACCENT
@@ -1541,21 +1638,9 @@ pub fn render_side_panel(
                                 },
                                 1.0,
                             ),
-                            false,
                         );
                     }
-                    if let (Some(dur), Some(tf)) = (item.duration_secs, font_13.as_ref()) {
-                        d2d.draw_text(
-                            &rt,
-                            brush,
-                            &format_time(dur),
-                            tf,
-                            rect_f(text_x, y + 38.0 * s, text_w, 20.0 * s),
-                            hex_color(colors::TEXT_2, 1.0),
-                            true,
-                        );
-                    }
-                } else if let Some(ref tf) = font_15 {
+                } else if let Some(ref tf) = font_14 {
                     d2d.draw_text(
                         &rt,
                         brush,
@@ -1565,7 +1650,7 @@ pub fn render_side_panel(
                         hex_color(colors::TEXT_2, 1.0),
                         true,
                     );
-                    d2d.draw_text(
+                    d2d.draw_text_wrapped(
                         &rt,
                         brush,
                         &item.name,
@@ -1579,7 +1664,6 @@ pub fn render_side_panel(
                             },
                             1.0,
                         ),
-                        false,
                     );
                 }
 
