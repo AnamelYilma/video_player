@@ -22,8 +22,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
     DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
-    IDWriteTextLayout, IDWriteTypography,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
+    IDWriteTextFormat, IDWriteTextLayout, IDWriteTypography,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -255,6 +255,31 @@ impl D2DContext {
                 brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
             );
+        }
+    }
+
+    /// Draws `text` over as many lines as fit in `rect`; the last one ends in "…" when cut.
+    pub fn draw_text_wrapped(
+        &self,
+        rt: &ID2D1RenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+        rect: D2D_RECT_F,
+        color: D2D1_COLOR_F,
+    ) {
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        let Ok(layout) = self.create_layout(text, fmt, w, h, false) else {
+            return;
+        };
+        let origin = Vector2 {
+            x: rect.left,
+            y: rect.top,
+        };
+        unsafe {
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            brush.SetColor(&color);
+            rt.DrawTextLayout(origin, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
 
