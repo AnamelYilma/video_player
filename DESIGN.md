@@ -62,7 +62,7 @@ There is one theme. It does not follow the Windows light or dark setting.
 
 The files are in `design/icons/`: 24 x 24 grid, 1.75 stroke, round ends, one colour. Draw at 22 units in buttons. In rows and the side panel draw at 16 (`chevron-right`) or 18 (`back`, `down`, `plus`, `up`, `close`).
 
-`play` `pause` `next` `volume` `mute` `playlist` `popup` `more` `fullscreen` `window` `close` `chevron-right` `back` `down` `up` `plus`
+`play` `pause` `next` `volume` `mute` `playlist` `popup` `more` `fullscreen` `window` `close` `chevron-right` `back` `down` `up` `plus` `minimize` `maximize` `restore`
 
 Every icon button is 44 x 44 with a 22 radius, has a tooltip and has a name for screen readers.
 
@@ -77,9 +77,11 @@ Pictures `01`, `02`, `03`.
 - **Left,** 8 apart: `play`/`pause`, `next`, `volume`, each on its own `shape` circle. Then the time, `12:04 / 47:30`, on a `shape` with 18 padding left and right and radius 22. From one hour, write `1:02:04`.
 - **Right,** one `shape` with 6 padding left and right and radius 22, no space between: `playlist`, `popup`, `more`, `fullscreen`.
 
+**Window buttons.** There is no Windows title bar. `minimize`, `maximize`/`restore` and `close` sit at the top right, 16 from the right and 12 from the top, in one `shape` like the group below, with icons at 18. They show and hide with the controls, always show on the empty and error screens, and are not drawn in full screen. The top 56 of the window drags it; double-click there maximises.
+
 **Volume.** Clicking the button mutes and unmutes, and the icon changes to `mute`. The wheel over the video and Up and Down change it, up to 200%, and show the message in section 11.
 
-**Narrow windows.** The window is at least 560 x 320. Under 640 wide, hide `next`. If the menu is taller than the window, it scrolls.
+**Narrow windows.** The window is at least 360 x 240. Under 640 wide, hide `next`, and the side panel takes the whole window. When the time does not fit, hide it. If the menu is taller than the window, it scrolls.
 
 ## 7. Showing and hiding
 
@@ -97,7 +99,7 @@ Pictures `04`, `05`.
 
 - **First page:** name on the left, current value in `text-2` and `chevron-right` on the right. Order: Speed, Audio language, Video light, Subtitles, Shuffle, Repeat, Play next.
 - **Choices page:** clicking a row replaces the page. The first row is `back` and the name. Choices start 42 from the left, with the selected one in `accent`. Choosing one applies it and returns to the first page.
-- **Choices:** Speed 0.5 to 4.0 in steps of 0.5. Video light 100% to 200% in steps of 20; 100% is the reset. Audio language: the tracks in the file. Subtitles: Off, the tracks, Add a file. Shuffle: Off, On. Repeat: Off, One, All. Play next: On, Off.
+- **Choices:** Speed 0.5 to 8.0 in steps of 0.5. Video light 100% to 200% in steps of 20; 100% is the reset. Audio language: the tracks in the file. Subtitles: Off, the tracks, Add a file. Shuffle: Off, On. Repeat: Off, One, All. Play next: On, Off.
 - Clicking outside, or `more` again, closes it.
 
 ## 9. Playlist
@@ -110,11 +112,11 @@ Picture `06`. Resting the pointer on `playlist` for 150 ms shows it. 296 wide, 1
 
 Pictures `07` to `11`. Clicking `playlist` opens and closes it. It closes the hover view and the menu.
 
-- **Size:** right side, full height, 20% of the window width and never under 240. `panel`, no radius.
+- **Size:** right side, full height, 25% of the window width and never under 300. `panel`, no radius.
 - **Video:** it moves into the remaining width and keeps its shape, with `black` around it. The panel never covers it. The controls use the remaining width. Under 800 wide, the panel lies over the video instead.
 - **Header, 52 high:** list name with `down`, 12 from the left; `close` on the right. Clicking the name opens the list of playlists under the header, in rows of 44: Now playing first, then the user's own, with the current one in `accent`.
-- **Item, 76 high, 12 padding:** image 104 x 59 with radius 6; 12 space; name, then length in `text-2`. Playing now: `row-active` behind it and the name in `accent`. Along the bottom of the image, a 3-high `accent` line shows how much was watched. Other shapes of video fill the image and are cropped.
-- **Music items:** 44 high, number and name, no image.
+- **Item, 72 high, 12 padding:** image 80 x 45 with radius 6, with the length on a dark label in its corner; 12 space; name in 14, on up to 3 lines. Playing now: `row-active` behind it and the name in `accent`. Along the bottom of the image, a 3-high `accent` line shows how much was watched. Other shapes of video fill the image and are cropped.
+- **Music items:** 44 high, number and name on up to 2 lines, no image.
 - **Footer, 52 high, `divider` above:** `plus` and Add on the left. On the right, the Auto switch in Now playing, or Edit in an own playlist.
 - **Add:** opens three rows of 44 above the footer: Select files, Add folder, New playlist. Added files go into the list that is open. A file already in it is not added twice.
 - **Auto switch:** 34 x 20, radius 10, 12-unit knob 4 from the edge. On: `accent` with a `#111111` knob on the right. Off: `switch-off` with a white knob on the left.
@@ -141,7 +143,7 @@ Pictures `12` to `15`, `17`.
 - **Controls:** the line, 12 from the sides, centre 66 above the bottom. Below it, 8 above the bottom and 12 from the sides: `play`/`pause` on the left; on the right one `shape` with the `popup` button and the current choice in `accent`, then `window`, then `close`. Under 400 wide, hide the written choice and keep it in the tooltip.
 - **One button, three choices:** each click on `popup` moves to the next: On top while playing, Always on top, Never on top, then the first again.
 - `window` returns to the main window at the same second. `close` closes the player.
-- Drag anywhere on the video to move it. Drag an edge or corner to resize it; it keeps the video's shape.
+- Drag anywhere on the video to move it. Drag an edge (12 units deep) or corner (a 32-unit square) to resize it, the same as the normal window; it keeps the video's shape.
 
 ## 11. Messages, subtitles, music, empty and error
 
