@@ -1,0 +1,9 @@
+[package]
+name = "text"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+contracts.workspace = true
+windows.workspace = true

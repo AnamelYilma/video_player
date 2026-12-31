@@ -1,0 +1,16 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "video-player"
+path = "src/main.rs"
+
+[dependencies]
+contracts.workspace = true
+util.workspace = true
+text.workspace = true
+library.workspace = true
+windows.workspace = true

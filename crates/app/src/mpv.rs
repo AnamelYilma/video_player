@@ -1,0 +1,700 @@
+use contracts::{AppError, TrackInfo};
+use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
+use std::path::{Path, PathBuf};
+use std::ptr;
+use windows::Win32::Foundation::{FreeLibrary, HMODULE, HWND, LPARAM, WPARAM};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::core::{PCSTR, PCWSTR};
+
+pub const WM_MPV_WAKEUP: u32 = 0x8000 + 42; // WM_APP + 42
+
+const MPV_FORMAT_NONE: c_int = 0;
+const MPV_FORMAT_STRING: c_int = 1;
+const MPV_FORMAT_FLAG: c_int = 3;
+const MPV_FORMAT_INT64: c_int = 4;
+const MPV_FORMAT_DOUBLE: c_int = 5;
+
+const MPV_EVENT_NONE: c_int = 0;
+const MPV_EVENT_SHUTDOWN: c_int = 1;
+const MPV_EVENT_START_FILE: c_int = 6;
+const MPV_EVENT_END_FILE: c_int = 7;
+const MPV_EVENT_FILE_LOADED: c_int = 8;
+const MPV_EVENT_VIDEO_RECONFIG: c_int = 17;
+const MPV_EVENT_PLAYBACK_RESTART: c_int = 21;
+const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
+
+const MPV_END_FILE_REASON_EOF: c_int = 0;
+const MPV_END_FILE_REASON_ERROR: c_int = 4;
+
+#[repr(C)]
+struct MpvEvent {
+    event_id: c_int,
+    error: c_int,
+    reply_userdata: u64,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct MpvEventProperty {
+    name: *const c_char,
+    format: c_int,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct MpvEventEndFile {
+    reason: c_int,
+    error: c_int,
+    playlist_entry_id: i64,
+}
+
+type MpvHandle = c_void;
+type WakeupCb = Option<unsafe extern "C" fn(ctx: *mut c_void)>;
+
+type MpvCreateFn = unsafe extern "C" fn() -> *mut MpvHandle;
+type MpvInitializeFn = unsafe extern "C" fn(*mut MpvHandle) -> c_int;
+type MpvTerminateDestroyFn = unsafe extern "C" fn(*mut MpvHandle);
+type MpvSetOptionStringFn =
+    unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int;
+type MpvSetOptionFn = unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int;
+type MpvCommandFn = unsafe extern "C" fn(*mut MpvHandle, *const *const c_char) -> c_int;
+type MpvSetPropertyStringFn =
+    unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int;
+type MpvSetPropertyFn =
+    unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int;
+type MpvGetPropertyStringFn = unsafe extern "C" fn(*mut MpvHandle, *const c_char) -> *mut c_char;
+type MpvGetPropertyFn =
+    unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int;
+type MpvObservePropertyFn =
+    unsafe extern "C" fn(*mut MpvHandle, u64, *const c_char, c_int) -> c_int;
+type MpvWaitEventFn = unsafe extern "C" fn(*mut MpvHandle, c_double) -> *mut MpvEvent;
+type MpvSetWakeupCallbackFn = unsafe extern "C" fn(*mut MpvHandle, WakeupCb, *mut c_void);
+type MpvErrorStringFn = unsafe extern "C" fn(c_int) -> *const c_char;
+type MpvFreeFn = unsafe extern "C" fn(*mut c_void);
+
+#[derive(Clone, Copy)]
+struct MpvApi {
+    create: MpvCreateFn,
+    initialize: MpvInitializeFn,
+    terminate_destroy: MpvTerminateDestroyFn,
+    set_option_string: MpvSetOptionStringFn,
+    set_option: MpvSetOptionFn,
+    command: MpvCommandFn,
+    set_property_string: MpvSetPropertyStringFn,
+    set_property: MpvSetPropertyFn,
+    get_property_string: MpvGetPropertyStringFn,
+    get_property: MpvGetPropertyFn,
+    observe_property: MpvObservePropertyFn,
+    wait_event: MpvWaitEventFn,
+    set_wakeup_callback: MpvSetWakeupCallbackFn,
+    error_string: MpvErrorStringFn,
+    free: MpvFreeFn,
+}
+
+unsafe fn sym<T: Copy>(module: HMODULE, name: &CStr) -> Result<T, AppError> {
+    let proc = unsafe { GetProcAddress(module, PCSTR(name.as_ptr().cast())) }
+        .ok_or_else(|| AppError::new(format!("missing libmpv symbol: {}", name.to_string_lossy())))?;
+    Ok(unsafe { std::mem::transmute_copy(&proc) })
+}
+
+impl MpvApi {
+    unsafe fn load(module: HMODULE) -> Result<Self, AppError> {
+        Ok(Self {
+            create: unsafe { sym(module, c"mpv_create")? },
+            initialize: unsafe { sym(module, c"mpv_initialize")? },
+            terminate_destroy: unsafe { sym(module, c"mpv_terminate_destroy")? },
+            set_option_string: unsafe { sym(module, c"mpv_set_option_string")? },
+            set_option: unsafe { sym(module, c"mpv_set_option")? },
+            command: unsafe { sym(module, c"mpv_command")? },
+            set_property_string: unsafe { sym(module, c"mpv_set_property_string")? },
+            set_property: unsafe { sym(module, c"mpv_set_property")? },
+            get_property_string: unsafe { sym(module, c"mpv_get_property_string")? },
+            get_property: unsafe { sym(module, c"mpv_get_property")? },
+            observe_property: unsafe { sym(module, c"mpv_observe_property")? },
+            wait_event: unsafe { sym(module, c"mpv_wait_event")? },
+            set_wakeup_callback: unsafe { sym(module, c"mpv_set_wakeup_callback")? },
+            error_string: unsafe { sym(module, c"mpv_error_string")? },
+            free: unsafe { sym(module, c"mpv_free")? },
+        })
+    }
+}
+
+pub fn find_libmpv_path() -> Result<PathBuf, AppError> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let beside = dir.join("libmpv-2.dll");
+        if beside.is_file() {
+            return Ok(beside);
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let dev = PathBuf::from(local)
+            .join("player-dev")
+            .join("mpv")
+            .join("libmpv-2.dll");
+        if dev.is_file() {
+            return Ok(dev);
+        }
+    }
+    Err(AppError::new("libmpv-2.dll not found"))
+}
+
+fn to_wide_null(s: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+unsafe extern "C" fn wakeup_proc(userdata: *mut c_void) {
+    let hwnd = HWND(userdata);
+    if !hwnd.0.is_null() {
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_MPV_WAKEUP, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum MpvEventKind {
+    StartFile,
+    FileLoaded,
+    EndOfFile,
+    LoadError(c_int),
+    VideoReconfig,
+    PlaybackRestart,
+    TimePos(f64),
+    Duration(f64),
+    Paused(bool),
+    EofReached(bool),
+    VideoDims(i64, i64),
+    TrackListChanged,
+    Aid(Option<i64>),
+    Sid(Option<i64>),
+    Shutdown,
+}
+
+pub struct MpvPlayer {
+    module: HMODULE,
+    api: MpvApi,
+    ctx: *mut MpvHandle,
+    dll_path: PathBuf,
+    last_dwidth: i64,
+    last_dheight: i64,
+}
+
+impl MpvPlayer {
+    pub fn new(video_hwnd: HWND, notify_hwnd: HWND) -> Result<Self, AppError> {
+        let dll_path = find_libmpv_path()?;
+        let wide = to_wide_null(dll_path.as_os_str());
+        let module = unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) }
+            .map_err(|e| AppError::new(format!("LoadLibraryW failed: {e}")))?;
+        let api = match unsafe { MpvApi::load(module) } {
+            Ok(a) => a,
+            Err(e) => {
+                let _ = unsafe { FreeLibrary(module) };
+                return Err(e);
+            }
+        };
+        let ctx = unsafe { (api.create)() };
+        if ctx.is_null() {
+            let _ = unsafe { FreeLibrary(module) };
+            return Err(AppError::new("mpv_create returned null"));
+        }
+
+        let mut player = Self {
+            module,
+            api,
+            ctx,
+            dll_path,
+            last_dwidth: 0,
+            last_dheight: 0,
+        };
+
+        let mut wid_val: i64 = video_hwnd.0 as isize as i64;
+        let _ = unsafe {
+            (player.api.set_option)(
+                player.ctx,
+                c"wid".as_ptr(),
+                MPV_FORMAT_INT64,
+                (&mut wid_val as *mut i64).cast(),
+            )
+        };
+
+        let opts = [
+            ("vo", "gpu-next"),
+            ("gpu-context", "d3d11"),
+            ("d3d11-output-mode", "composition"),
+            ("hwdec", "auto-safe"),
+            ("keep-open", "yes"),
+            ("idle", "yes"),
+            ("audio-pitch-correction", "yes"),
+            ("osc", "no"),
+            ("osd-level", "0"),
+            ("input-default-bindings", "no"),
+            ("input-vo-keyboard", "no"),
+            ("input-cursor", "no"),
+            ("cursor-autohide", "no"),
+            ("sub-auto", "no"), // We run our own non-blocking one-shot sidecar scan (LNG-4).
+            ("sub-ass-override", "no"),
+            ("sub-font", "Segoe UI Variable Text"),
+            ("sub-back-color", "#9E000000"),
+            ("sub-border-style", "opaque-box"),
+            ("sub-border-size", "4"),
+            ("sub-margin-y", "32"),
+            ("sub-font-size", "34"),
+            ("background-color", "#000000"),
+            ("force-window", "yes"),
+        ];
+        for (k, v) in opts {
+            let _ = player.set_option_str(k, v);
+        }
+
+        let status = unsafe { (player.api.initialize)(player.ctx) };
+        if status < 0 {
+            let msg = player.err_string(status);
+            return Err(AppError::new(format!("mpv_initialize failed: {msg}")));
+        }
+
+        unsafe {
+            (player.api.set_wakeup_callback)(player.ctx, Some(wakeup_proc), notify_hwnd.0);
+        }
+
+        let observed = [
+            (1, "time-pos", MPV_FORMAT_DOUBLE),
+            (2, "duration", MPV_FORMAT_DOUBLE),
+            (3, "pause", MPV_FORMAT_FLAG),
+            (4, "eof-reached", MPV_FORMAT_FLAG),
+            (5, "dwidth", MPV_FORMAT_INT64),
+            (6, "dheight", MPV_FORMAT_INT64),
+            (7, "track-list/count", MPV_FORMAT_INT64),
+            (8, "aid", MPV_FORMAT_STRING),
+            (9, "sid", MPV_FORMAT_STRING),
+        ];
+        for (id, name, fmt) in observed {
+            if let Ok(cname) = CString::new(name) {
+                unsafe { (player.api.observe_property)(player.ctx, id, cname.as_ptr(), fmt) };
+            }
+        }
+
+        player.last_dwidth = 0;
+        player.last_dheight = 0;
+        Ok(player)
+    }
+
+    pub fn dll_path(&self) -> &Path {
+        &self.dll_path
+    }
+
+    fn err_string(&self, code: c_int) -> String {
+        let p = unsafe { (self.api.error_string)(code) };
+        if p.is_null() {
+            format!("error {code}")
+        } else {
+            unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+        }
+    }
+
+    fn set_option_str(&self, name: &str, val: &str) -> Result<(), AppError> {
+        let cn = CString::new(name).map_err(|e| AppError::new(e.to_string()))?;
+        let cv = CString::new(val).map_err(|e| AppError::new(e.to_string()))?;
+        let st = unsafe { (self.api.set_option_string)(self.ctx, cn.as_ptr(), cv.as_ptr()) };
+        if st < 0 {
+            Err(AppError::new(format!(
+                "option {name}={val}: {}",
+                self.err_string(st)
+            )))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn set_prop_str(&self, name: &str, val: &str) {
+        if let (Ok(cn), Ok(cv)) = (CString::new(name), CString::new(val)) {
+            unsafe { (self.api.set_property_string)(self.ctx, cn.as_ptr(), cv.as_ptr()) };
+        }
+    }
+
+    pub fn set_prop_f64(&self, name: &str, mut val: f64) {
+        if let Ok(cn) = CString::new(name) {
+            unsafe {
+                (self.api.set_property)(
+                    self.ctx,
+                    cn.as_ptr(),
+                    MPV_FORMAT_DOUBLE,
+                    (&mut val as *mut f64).cast(),
+                );
+            }
+        }
+    }
+
+    pub fn set_prop_i64(&self, name: &str, mut val: i64) {
+        if let Ok(cn) = CString::new(name) {
+            unsafe {
+                (self.api.set_property)(
+                    self.ctx,
+                    cn.as_ptr(),
+                    MPV_FORMAT_INT64,
+                    (&mut val as *mut i64).cast(),
+                );
+            }
+        }
+    }
+
+    pub fn set_prop_flag(&self, name: &str, val: bool) {
+        let mut f: c_int = if val { 1 } else { 0 };
+        if let Ok(cn) = CString::new(name) {
+            unsafe {
+                (self.api.set_property)(
+                    self.ctx,
+                    cn.as_ptr(),
+                    MPV_FORMAT_FLAG,
+                    (&mut f as *mut c_int).cast(),
+                );
+            }
+        }
+    }
+
+    pub fn get_prop_str(&self, name: &str) -> Option<String> {
+        let cn = CString::new(name).ok()?;
+        let p = unsafe { (self.api.get_property_string)(self.ctx, cn.as_ptr()) };
+        if p.is_null() {
+            return None;
+        }
+        let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+        unsafe { (self.api.free)(p.cast()) };
+        Some(s)
+    }
+
+    pub fn get_prop_i64(&self, name: &str) -> Option<i64> {
+        let cn = CString::new(name).ok()?;
+        let mut val: i64 = 0;
+        let st = unsafe {
+            (self.api.get_property)(
+                self.ctx,
+                cn.as_ptr(),
+                MPV_FORMAT_INT64,
+                (&mut val as *mut i64).cast(),
+            )
+        };
+        if st >= 0 { Some(val) } else { None }
+    }
+
+    pub fn command(&self, args: &[&str]) {
+        let cargs: Vec<CString> = match args.iter().map(|s| CString::new(*s)).collect() {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        let mut ptrs: Vec<*const c_char> = cargs.iter().map(|c| c.as_ptr()).collect();
+        ptrs.push(ptr::null());
+        unsafe { (self.api.command)(self.ctx, ptrs.as_ptr()) };
+    }
+
+    pub fn load_file(&self, path: &Path, start_secs: f64) {
+        let path_str = path.to_string_lossy();
+        if start_secs > 1.0 {
+            let opt = format!("start={start_secs:.3}");
+            self.command(&["loadfile", &path_str, "replace", "-1", &opt]);
+        } else {
+            self.command(&["loadfile", &path_str, "replace"]);
+        }
+        self.set_prop_flag("pause", false);
+    }
+
+    pub fn stop(&self) {
+        self.command(&["stop"]);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.set_prop_flag("pause", paused);
+    }
+
+    pub fn seek_abs(&self, secs: f64) {
+        let s = format!("{secs:.3}");
+        self.command(&["seek", &s, "absolute", "keyframes"]);
+    }
+
+    pub fn seek_abs_exact(&self, secs: f64) {
+        let s = format!("{secs:.3}");
+        self.command(&["seek", &s, "absolute", "exact"]);
+    }
+
+    pub fn seek_rel(&self, delta: f64) {
+        let s = format!("{delta:.3}");
+        self.command(&["seek", &s, "relative", "exact"]);
+    }
+
+    pub fn set_speed(&self, speed: f64) {
+        self.set_prop_f64("speed", speed);
+    }
+
+    pub fn set_volume(&self, vol: i32) {
+        self.set_prop_f64("volume", vol as f64);
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.set_prop_flag("mute", muted);
+    }
+
+    /// Video light 100%..=200%. 100% resets both gamma and brightness to 0.
+    pub fn set_video_light(&self, percent: i32) {
+        let p = (percent.clamp(100, 200) - 100) as f64;
+        // Lift shadows naturally via gamma plus a gentle brightness lift.
+        self.set_prop_f64("gamma", p * 0.45);
+        self.set_prop_f64("brightness", p * 0.14);
+    }
+
+    pub fn set_sub_margin_y(&self, margin_px: i64) {
+        self.set_prop_i64("sub-margin-y", margin_px);
+    }
+
+    pub fn set_sub_font_size(&self, size_px: f64) {
+        self.set_prop_f64("sub-font-size", size_px.max(14.0));
+    }
+
+    pub fn set_audio_track(&self, id: i64) {
+        self.set_prop_i64("aid", id);
+    }
+
+    pub fn set_sub_track(&self, id: Option<i64>) {
+        match id {
+            Some(id) => self.set_prop_i64("sid", id),
+            None => self.set_prop_str("sid", "no"),
+        }
+    }
+
+    pub fn add_sub_file(&self, path: &Path, select: bool) {
+        let mode = if select { "select" } else { "auto" };
+        let path_str = path.to_string_lossy();
+        self.command(&["sub-add", &path_str, mode]);
+    }
+
+    pub fn get_tracks(&self) -> (Vec<TrackInfo>, Vec<TrackInfo>) {
+        let mut audio = Vec::new();
+        let mut subs = Vec::new();
+        let count = self.get_prop_i64("track-list/count").unwrap_or(0);
+        for i in 0..count {
+            let kind = self
+                .get_prop_str(&format!("track-list/{i}/type"))
+                .unwrap_or_default();
+            let id = self
+                .get_prop_i64(&format!("track-list/{i}/id"))
+                .unwrap_or(0);
+            let title = self
+                .get_prop_str(&format!("track-list/{i}/title"))
+                .filter(|s| !s.is_empty());
+            let lang = self
+                .get_prop_str(&format!("track-list/{i}/lang"))
+                .filter(|s| !s.is_empty());
+            let selected = self
+                .get_prop_str(&format!("track-list/{i}/selected"))
+                .is_some_and(|s| s == "yes");
+            let external = self
+                .get_prop_str(&format!("track-list/{i}/external"))
+                .is_some_and(|s| s == "yes");
+            let info = TrackInfo {
+                id,
+                title,
+                lang,
+                selected,
+                external,
+            };
+            match kind.as_str() {
+                "audio" => audio.push(info),
+                "sub" => subs.push(info),
+                _ => {}
+            }
+        }
+        (audio, subs)
+    }
+
+    pub fn poll_events(&mut self) -> Vec<MpvEventKind> {
+        let mut out = Vec::new();
+        loop {
+            let ev_ptr = unsafe { (self.api.wait_event)(self.ctx, 0.0) };
+            if ev_ptr.is_null() {
+                break;
+            }
+            let ev = unsafe { &*ev_ptr };
+            match ev.event_id {
+                MPV_EVENT_NONE => break,
+                MPV_EVENT_SHUTDOWN => out.push(MpvEventKind::Shutdown),
+                MPV_EVENT_START_FILE => out.push(MpvEventKind::StartFile),
+                MPV_EVENT_FILE_LOADED => out.push(MpvEventKind::FileLoaded),
+                MPV_EVENT_VIDEO_RECONFIG => out.push(MpvEventKind::VideoReconfig),
+                MPV_EVENT_PLAYBACK_RESTART => out.push(MpvEventKind::PlaybackRestart),
+                MPV_EVENT_END_FILE => {
+                    if !ev.data.is_null() {
+                        let ef = unsafe { &*(ev.data as *const MpvEventEndFile) };
+                        if ef.reason == MPV_END_FILE_REASON_EOF {
+                            out.push(MpvEventKind::EndOfFile);
+                        } else if ef.reason == MPV_END_FILE_REASON_ERROR {
+                            out.push(MpvEventKind::LoadError(ef.error));
+                        }
+                    }
+                }
+                MPV_EVENT_PROPERTY_CHANGE => {
+                    if ev.data.is_null() {
+                        continue;
+                    }
+                    let prop = unsafe { &*(ev.data as *const MpvEventProperty) };
+                    if prop.format == MPV_FORMAT_NONE || prop.data.is_null() {
+                        continue;
+                    }
+                    match ev.reply_userdata {
+                        1 if prop.format == MPV_FORMAT_DOUBLE => {
+                            out.push(MpvEventKind::TimePos(unsafe {
+                                *(prop.data as *const c_double)
+                            }));
+                        }
+                        2 if prop.format == MPV_FORMAT_DOUBLE => {
+                            out.push(MpvEventKind::Duration(unsafe {
+                                *(prop.data as *const c_double)
+                            }));
+                        }
+                        3 if prop.format == MPV_FORMAT_FLAG => {
+                            out.push(MpvEventKind::Paused(
+                                unsafe { *(prop.data as *const c_int) } != 0,
+                            ));
+                        }
+                        4 if prop.format == MPV_FORMAT_FLAG => {
+                            out.push(MpvEventKind::EofReached(
+                                unsafe { *(prop.data as *const c_int) } != 0,
+                            ));
+                        }
+                        5 if prop.format == MPV_FORMAT_INT64 => {
+                            let w = unsafe { *(prop.data as *const i64) };
+                            self.last_dwidth = w;
+                            if w > 0 && self.last_dheight > 0 {
+                                out.push(MpvEventKind::VideoDims(w, self.last_dheight));
+                            }
+                        }
+                        6 if prop.format == MPV_FORMAT_INT64 => {
+                            let h = unsafe { *(prop.data as *const i64) };
+                            self.last_dheight = h;
+                            if self.last_dwidth > 0 && h > 0 {
+                                out.push(MpvEventKind::VideoDims(self.last_dwidth, h));
+                            }
+                        }
+                        7 => out.push(MpvEventKind::TrackListChanged),
+                        8 if prop.format == MPV_FORMAT_STRING => {
+                            let cstr = unsafe { *(prop.data as *const *const c_char) };
+                            let aid = if cstr.is_null() {
+                                None
+                            } else {
+                                unsafe { CStr::from_ptr(cstr) }.to_str().ok().and_then(|s| s.parse().ok())
+                            };
+                            out.push(MpvEventKind::Aid(aid));
+                        }
+                        9 if prop.format == MPV_FORMAT_STRING => {
+                            let cstr = unsafe { *(prop.data as *const *const c_char) };
+                            let sid = if cstr.is_null() {
+                                None
+                            } else {
+                                unsafe { CStr::from_ptr(cstr) }.to_str().ok().and_then(|s| s.parse().ok())
+                            };
+                            out.push(MpvEventKind::Sid(sid));
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+impl Drop for MpvPlayer {
+    fn drop(&mut self) {
+        unsafe {
+            (self.api.set_wakeup_callback)(self.ctx, None, ptr::null_mut());
+            (self.api.terminate_destroy)(self.ctx);
+            let _ = FreeLibrary(self.module);
+        }
+    }
+}
+
+/// Generates a single 208x117 PNG thumbnail at 10% of the video using a short-lived headless libmpv.
+/// Intended to run on a lowest-priority background thread after main playback starts.
+pub fn generate_thumbnail(dll_path: &Path, media_path: &Path, out_png: &Path) -> bool {
+    if out_png.is_file() {
+        return true;
+    }
+    let Some(parent) = out_png.parent() else {
+        return false;
+    };
+    let _ = std::fs::create_dir_all(parent);
+    let tmp_dir = parent.join(format!("_tmp_{}", util::path_hash_hex(media_path)));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    if std::fs::create_dir_all(&tmp_dir).is_err() {
+        return false;
+    }
+
+    let ok = (|| -> bool {
+        let wide = to_wide_null(dll_path.as_os_str());
+        let Ok(module) = (unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) }) else {
+            return false;
+        };
+        let result = (|| -> bool {
+            let Ok(api) = (unsafe { MpvApi::load(module) }) else {
+                return false;
+            };
+            let ctx = unsafe { (api.create)() };
+            if ctx.is_null() {
+                return false;
+            }
+            let tmp_str = tmp_dir.to_string_lossy();
+            let opts = [
+                ("ao", "null"),
+                ("sub", "no"),
+                ("osd-level", "0"),
+                ("vo", "image"),
+                ("vo-image-format", "png"),
+                ("vo-image-outdir", &tmp_str),
+                ("frames", "1"),
+                ("start", "10%"),
+                (
+                    "vf",
+                    "scale=208:117:force_original_aspect_ratio=increase,crop=208:117",
+                ),
+                ("hwdec", "no"),
+            ];
+            for (k, v) in opts {
+                if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
+                    unsafe { (api.set_option_string)(ctx, ck.as_ptr(), cv.as_ptr()) };
+                }
+            }
+            if unsafe { (api.initialize)(ctx) } < 0 {
+                unsafe { (api.terminate_destroy)(ctx) };
+                return false;
+            }
+            let path_str = media_path.to_string_lossy();
+            if let Ok(cp) = CString::new(path_str.as_ref()) {
+                let args = [c"loadfile".as_ptr(), cp.as_ptr(), ptr::null()];
+                unsafe { (api.command)(ctx, args.as_ptr()) };
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            while std::time::Instant::now() < deadline {
+                let ev_ptr = unsafe { (api.wait_event)(ctx, 0.25) };
+                if !ev_ptr.is_null() {
+                    let id = unsafe { (*ev_ptr).event_id };
+                    if id == MPV_EVENT_END_FILE || id == MPV_EVENT_SHUTDOWN {
+                        break;
+                    }
+                }
+            }
+            unsafe { (api.terminate_destroy)(ctx) };
+            let produced = tmp_dir.join("00000001.png");
+            if produced.is_file() {
+                let _ = std::fs::rename(&produced, out_png);
+                out_png.is_file()
+            } else {
+                false
+            }
+        })();
+        let _ = unsafe { FreeLibrary(module) };
+        result
+    })();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    ok
+}

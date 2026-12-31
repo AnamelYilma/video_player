@@ -1,0 +1,24 @@
+# Rust build output
+/target/
+
+# Dynamic libraries and downloaded native binaries
+*.dll
+*.lib
+*.pdb
+*.exp
+*.7z
+*.zip
+
+# Local dev files, logs, and temp test media
+.env
+*.log
+*.tmp
+/test-media/
+/tmp/
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

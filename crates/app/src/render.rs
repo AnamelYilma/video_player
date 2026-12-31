@@ -1,0 +1,1360 @@
+use crate::d2d::{D2DContext, HAlign, PanelSurface, hex_color, rect_f};
+use crate::icons::draw_icon;
+use crate::ui_state::{ControlId, HitRect, HitZone, MainLayout, MorePage, PanelHit, PopupLayout};
+use contracts::{
+    ErrorKind, IconId, Language, MediaKind, Playlist, PopupOnTop, Settings, TrackInfo, colors,
+    metrics,
+};
+use std::path::Path;
+use text::{Strings, on_off_label, popup_mode_label, repeat_label};
+use util::{format_lang_label, format_light, format_speed, format_time};
+use windows::Foundation::Numerics::Vector2 as D2D_POINT_2F;
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1RenderTarget,
+};
+
+pub struct RenderState<'a> {
+    pub lang: Language,
+    pub s: &'a Strings,
+    pub scale: f32,
+    pub settings: &'a Settings,
+    pub popup_mode: bool,
+    pub popup_on_top: PopupOnTop,
+    pub fullscreen: bool,
+    pub paused: bool,
+    pub time_secs: f64,
+    pub duration_secs: f64,
+    pub is_music: bool,
+    pub song_title: &'a str,
+    pub controls_visible: bool,
+    pub controls_alpha: f32,
+    pub hover_control: Option<ControlId>,
+    pub focused_control: Option<ControlId>,
+    pub more_open: bool,
+    pub more_page: MorePage,
+    pub more_scroll: f32,
+    pub hover_view_open: bool,
+    pub panel_open: bool,
+    pub panel_overlay: bool,
+    pub toast_text: Option<&'a str>,
+    pub toast_alpha: f32,
+    pub error: Option<(ErrorKind, &'a str)>,
+    pub empty_state: bool,
+    pub audio_tracks: &'a [TrackInfo],
+    pub sub_tracks: &'a [TrackInfo],
+    pub active_playlist: &'a Playlist,
+    pub current_index: Option<usize>,
+    pub playing_path: Option<&'a Path>,
+}
+
+pub struct PanelRenderState<'a> {
+    pub lang: Language,
+    pub s: &'a Strings,
+    pub scale: f32,
+    pub auto_playlist: bool,
+    pub playlists: Vec<&'a Playlist>,
+    pub active_idx: usize,
+    pub current_index: Option<usize>,
+    pub picker_open: bool,
+    pub add_menu_open: bool,
+    pub edit_mode: bool,
+    pub edit_name: &'a str,
+    pub scroll_y: f32,
+    pub hover_hit: Option<PanelHit>,
+    pub thumb_dir: &'a Path,
+    pub progress_fn: &'a dyn Fn(&Path) -> Option<f32>,
+    pub playing_path: Option<&'a Path>,
+}
+
+fn fill_rounded(
+    rt: &ID2D1RenderTarget,
+    r: HitRect,
+    rad: f32,
+    hex: u32,
+    alpha: f32,
+) {
+    if let Ok(b) = unsafe { rt.CreateSolidColorBrush(&hex_color(hex, alpha), None) } {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: rect_f(r.x, r.y, r.w, r.h),
+            radiusX: rad,
+            radiusY: rad,
+        };
+        unsafe { rt.FillRoundedRectangle(&rr, &b) };
+    }
+}
+
+fn draw_rounded_outline(
+    rt: &ID2D1RenderTarget,
+    r: HitRect,
+    rad: f32,
+    hex: u32,
+    alpha: f32,
+    stroke_w: f32,
+) {
+    if let Ok(b) = unsafe { rt.CreateSolidColorBrush(&hex_color(hex, alpha), None) } {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: rect_f(r.x, r.y, r.w, r.h),
+            radiusX: rad,
+            radiusY: rad,
+        };
+        unsafe { rt.DrawRoundedRectangle(&rr, &b, stroke_w, None) };
+    }
+}
+
+fn fill_rect(rt: &ID2D1RenderTarget, r: HitRect, hex: u32, alpha: f32) {
+    if let Ok(b) = unsafe { rt.CreateSolidColorBrush(&hex_color(hex, alpha), None) } {
+        unsafe { rt.FillRectangle(&rect_f(r.x, r.y, r.w, r.h), &b) };
+    }
+}
+
+fn draw_focus_ring(rt: &ID2D1RenderTarget, r: HitRect, rad: f32, s: f32) {
+    let inset = 1.0 * s;
+    let inner = HitRect::new(r.x + inset, r.y + inset, (r.w - inset * 2.0).max(1.0), (r.h - inset * 2.0).max(1.0));
+    draw_rounded_outline(rt, inner, (rad - inset).max(0.0), colors::WHITE, 1.0, (2.0 * s).max(1.0));
+}
+
+fn draw_seekbar(
+    rt: &ID2D1RenderTarget,
+    x1: f32,
+    x2: f32,
+    cy: f32,
+    progress: f64,
+    s: f32,
+    alpha: f32,
+    focused: bool,
+) {
+    let track_h = (metrics::SEEKBAR_H * s).max(2.0);
+    let rad = track_h * 0.5;
+    let track_w = (x2 - x1).max(1.0);
+    let prog = progress.clamp(0.0, 1.0) as f32;
+    let fill_w = track_w * prog;
+    let edge_w = (1.0 * s).max(1.0);
+
+    // Subtle 1-unit dark edge for legibility over white scenes (UI-4).
+    let edge_rect = HitRect::new(
+        x1 - edge_w,
+        cy - track_h * 0.5 - edge_w,
+        track_w + edge_w * 2.0,
+        track_h + edge_w * 2.0,
+    );
+    fill_rounded(rt, edge_rect, rad + edge_w, colors::BLACK, colors::EDGE_ALPHA * alpha);
+
+    // Unplayed track
+    fill_rounded(
+        rt,
+        HitRect::new(x1, cy - track_h * 0.5, track_w, track_h),
+        rad,
+        colors::TRACK,
+        alpha,
+    );
+
+    // Played accent bar
+    if fill_w > 0.5 {
+        fill_rounded(
+            rt,
+            HitRect::new(x1, cy - track_h * 0.5, fill_w, track_h),
+            rad,
+            colors::ACCENT,
+            alpha,
+        );
+    }
+
+    // Knob
+    let kx = x1 + fill_w;
+    let kr = metrics::SEEKBAR_KNOB_D * 0.5 * s;
+    if let Ok(edge_b) = unsafe { rt.CreateSolidColorBrush(&hex_color(colors::BLACK, colors::EDGE_ALPHA * alpha), None) } {
+        unsafe {
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: kx, y: cy },
+                    radiusX: kr + edge_w,
+                    radiusY: kr + edge_w,
+                },
+                &edge_b,
+            );
+        }
+    }
+    if let Ok(knob_b) = unsafe { rt.CreateSolidColorBrush(&hex_color(colors::ACCENT, alpha), None) } {
+        unsafe {
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: kx, y: cy },
+                    radiusX: kr,
+                    radiusY: kr,
+                },
+                &knob_b,
+            );
+        }
+    }
+
+    if focused {
+        let hit_h = metrics::SEEKBAR_HIT_H * s;
+        draw_focus_ring(
+            rt,
+            HitRect::new(x1, cy - hit_h * 0.5, track_w, hit_h),
+            4.0 * s,
+            s,
+        );
+    }
+}
+
+pub fn render_overlay(
+    d2d: &D2DContext,
+    rt: &ID2D1RenderTarget,
+    w: f32,
+    h: f32,
+    st: &RenderState<'_>,
+    hits: &mut Vec<HitZone<ControlId>>,
+) {
+    hits.clear();
+    let s = st.scale;
+    let font_15 = d2d.create_text_format(st.lang, 15.0 * s, false, HAlign::Left).ok();
+    let font_15_c = d2d.create_text_format(st.lang, 15.0 * s, false, HAlign::Center).ok();
+    let font_15_r = d2d.create_text_format(st.lang, 15.0 * s, false, HAlign::Right).ok();
+    let font_18_sb = d2d.create_text_format(st.lang, 18.0 * s, true, HAlign::Center).ok();
+
+    // Music background & song title (DESIGN.md §11)
+    if st.is_music && !st.empty_state && st.error.is_none() {
+        fill_rect(rt, HitRect::new(0.0, 0.0, w, h), colors::MUSIC_BG, 1.0);
+        let (title_size, tx, ty, th) = if st.popup_mode {
+            (28.0 * s, 16.0 * s, 12.0 * s, 36.0 * s)
+        } else {
+            (64.0 * s, 32.0 * s, h - (112.0 + 77.0) * s, 77.0 * s)
+        };
+        if let Ok(tf) = d2d.create_text_format(st.lang, title_size, true, HAlign::Left) {
+            d2d.draw_text(
+                rt,
+                st.song_title,
+                &tf,
+                rect_f(tx, ty.max(8.0 * s), (w - tx * 2.0).max(1.0), th),
+                hex_color(colors::TEXT_1, 1.0),
+                false,
+            );
+        }
+    }
+
+    // Error state (DESIGN.md §11)
+    if let Some((kind, fname)) = st.error {
+        fill_rect(rt, HitRect::new(0.0, 0.0, w, h), colors::BLACK, 1.0);
+        let title = match kind {
+            ErrorKind::Missing => st.s.file_missing,
+            ErrorKind::CannotPlay => st.s.cannot_play,
+        };
+        if let Some(ref tf) = font_18_sb {
+            d2d.draw_text(
+                rt,
+                title,
+                tf,
+                rect_f(24.0 * s, h * 0.5 - 32.0 * s, (w - 48.0 * s).max(1.0), 28.0 * s),
+                hex_color(colors::TEXT_1, 1.0),
+                false,
+            );
+        }
+        if let Some(ref tf) = font_15_c {
+            d2d.draw_text(
+                rt,
+                fname,
+                tf,
+                rect_f(24.0 * s, h * 0.5 + 4.0 * s, (w - 48.0 * s).max(1.0), 22.0 * s),
+                hex_color(colors::TEXT_2, 1.0),
+                false,
+            );
+        }
+    } else if st.empty_state {
+        // Empty playlist state (DESIGN.md §11, picture 11)
+        fill_rect(rt, HitRect::new(0.0, 0.0, w, h), colors::BLACK, 1.0);
+        let cy = h * 0.5;
+        if let Some(ref tf) = font_18_sb {
+            d2d.draw_text(
+                rt,
+                st.s.nothing_here_yet,
+                tf,
+                rect_f(24.0 * s, cy - 86.0 * s, (w - 48.0 * s).max(1.0), 28.0 * s),
+                hex_color(colors::TEXT_1, 1.0),
+                false,
+            );
+        }
+        let bw = 200.0 * s;
+        let bh = 44.0 * s;
+        let bx = (w - bw) * 0.5;
+        let folder_r = HitRect::new(bx, cy - 38.0 * s, bw, bh);
+        let files_r = HitRect::new(bx, cy + 16.0 * s, bw, bh);
+
+        let f_hover = st.hover_control == Some(ControlId::EmptyAddFolder);
+        fill_rounded(
+            rt,
+            folder_r,
+            22.0 * s,
+            colors::TEXT_1,
+            if f_hover { 0.90 } else { 1.0 },
+        );
+        if let Some(ref tf) = font_15_c {
+            d2d.draw_text(
+                rt,
+                st.s.add_folder,
+                tf,
+                rect_f(folder_r.x, folder_r.y, folder_r.w, folder_r.h),
+                hex_color(colors::SWITCH_KNOB_ON, 1.0),
+                false,
+            );
+        }
+        hits.push(HitZone {
+            rect: folder_r,
+            id: ControlId::EmptyAddFolder,
+        });
+
+        let fi_hover = st.hover_control == Some(ControlId::EmptySelectFiles);
+        if fi_hover {
+            fill_rounded(rt, files_r, 22.0 * s, colors::WHITE, colors::HOVER_ALPHA);
+        }
+        draw_rounded_outline(rt, files_r, 22.0 * s, colors::OUTLINE_BTN, 1.0, (1.0 * s).max(1.0));
+        if let Some(ref tf) = font_15_c {
+            d2d.draw_text(
+                rt,
+                st.s.select_files,
+                tf,
+                rect_f(files_r.x, files_r.y, files_r.w, files_r.h),
+                hex_color(colors::TEXT_1, 1.0),
+                false,
+            );
+        }
+        hits.push(HitZone {
+            rect: files_r,
+            id: ControlId::EmptySelectFiles,
+        });
+
+        if let Some(ref tf) = font_15_c {
+            d2d.draw_text(
+                rt,
+                st.s.or_drop_them_here,
+                tf,
+                rect_f(24.0 * s, cy + 72.0 * s, (w - 48.0 * s).max(1.0), 20.0 * s),
+                hex_color(colors::TEXT_2, 1.0),
+                false,
+            );
+        }
+    }
+
+    // Toast message pill at top center (DESIGN.md §11, picture 20)
+    if let Some(toast) = st.toast_text
+        && st.toast_alpha > 0.01
+        && let Some(ref tf) = font_18_sb
+    {
+        let tw = d2d.measure_text_width(toast, tf, true);
+        let ph = 40.0 * s;
+        let pw = tw + 36.0 * s;
+        let pr = HitRect::new((w - pw) * 0.5, 24.0 * s, pw, ph);
+        fill_rounded(rt, pr, 20.0 * s, colors::BLACK, colors::SHAPE_ALPHA * st.toast_alpha);
+        d2d.draw_text(
+            rt,
+            toast,
+            tf,
+            rect_f(pr.x, pr.y, pr.w, pr.h),
+            hex_color(colors::WHITE, st.toast_alpha),
+            true,
+        );
+    }
+
+    // Controls (hidden completely when controls_alpha <= 0.01)
+    let a = st.controls_alpha.clamp(0.0, 1.0);
+    if !st.controls_visible || a <= 0.01 {
+        return;
+    }
+
+    let progress = if st.duration_secs > 0.0 {
+        st.time_secs / st.duration_secs
+    } else {
+        0.0
+    };
+
+    if st.popup_mode {
+        let mode_label = popup_mode_label(st.s, st.popup_on_top);
+        let mode_w = font_15
+            .as_ref()
+            .map(|tf| d2d.measure_text_width(mode_label, tf, false))
+            .unwrap_or(100.0 * s);
+        let layout = PopupLayout::compute(w, h, s, mode_w);
+
+        draw_seekbar(
+            rt,
+            layout.seek_x1,
+            layout.seek_x2,
+            layout.seek_y,
+            progress,
+            s,
+            a,
+            st.focused_control == Some(ControlId::SeekBar),
+        );
+        hits.push(HitZone {
+            rect: layout.seek_rect,
+            id: ControlId::SeekBar,
+        });
+
+        // Play / Pause circle
+        fill_rounded(rt, layout.play_btn, 22.0 * s, colors::BLACK, colors::SHAPE_ALPHA * a);
+        if st.hover_control == Some(ControlId::PlayPause) {
+            fill_rounded(rt, layout.play_btn, 22.0 * s, colors::WHITE, colors::HOVER_ALPHA * a);
+        }
+        draw_icon(
+            &d2d.factory,
+            rt,
+            hex_color(colors::WHITE, a),
+            if st.paused { IconId::Play } else { IconId::Pause },
+            layout.play_btn.x + layout.play_btn.w * 0.5,
+            layout.play_btn.y + layout.play_btn.h * 0.5,
+            metrics::ICON_BTN_PX * s,
+        );
+        if st.focused_control == Some(ControlId::PlayPause) {
+            draw_focus_ring(rt, layout.play_btn, 22.0 * s, s);
+        }
+        hits.push(HitZone {
+            rect: layout.play_btn,
+            id: ControlId::PlayPause,
+        });
+
+        // Right group pill
+        fill_rounded(rt, layout.right_group, 22.0 * s, colors::BLACK, colors::SHAPE_ALPHA * a);
+
+        if st.hover_control == Some(ControlId::Popup) {
+            fill_rounded(rt, layout.popup_btn, 22.0 * s, colors::WHITE, colors::HOVER_ALPHA * a);
+        }
+        let btn_cx = layout.popup_btn.x + 22.0 * s;
+        let btn_cy = layout.popup_btn.y + 22.0 * s;
+        draw_icon(
+            &d2d.factory,
+            rt,
+            hex_color(colors::ACCENT, a),
+            IconId::Popup,
+            btn_cx,
+            btn_cy,
+            metrics::ICON_BTN_PX * s,
+        );
+        if layout.show_label
+            && let Some(ref tf) = font_15
+        {
+            d2d.draw_text(
+                rt,
+                mode_label,
+                tf,
+                rect_f(
+                    layout.popup_btn.x + 40.0 * s,
+                    layout.popup_btn.y,
+                    (layout.popup_btn.w - 46.0 * s).max(1.0),
+                    layout.popup_btn.h,
+                ),
+                hex_color(colors::ACCENT, a),
+                false,
+            );
+        }
+        if st.focused_control == Some(ControlId::Popup) {
+            draw_focus_ring(rt, layout.popup_btn, 22.0 * s, s);
+        }
+        hits.push(HitZone {
+            rect: layout.popup_btn,
+            id: ControlId::Popup,
+        });
+
+        for (r, id, icon) in [
+            (layout.window_btn, ControlId::PopupWindow, IconId::Window),
+            (layout.close_btn, ControlId::PopupClose, IconId::Close),
+        ] {
+            if st.hover_control == Some(id) {
+                fill_rounded(rt, r, 22.0 * s, colors::WHITE, colors::HOVER_ALPHA * a);
+            }
+            draw_icon(
+                &d2d.factory,
+                rt,
+                hex_color(colors::WHITE, a),
+                icon,
+                r.x + r.w * 0.5,
+                r.y + r.h * 0.5,
+                metrics::ICON_BTN_PX * s,
+            );
+            if st.focused_control == Some(id) {
+                draw_focus_ring(rt, r, 22.0 * s, s);
+            }
+            hits.push(HitZone { rect: r, id });
+        }
+        return;
+    }
+
+    // Main window controls (DESIGN.md §6)
+    let time_str = if st.duration_secs > 0.0 {
+        format!(
+            "{} / {}",
+            format_time(st.time_secs.max(0.0) as u64),
+            format_time(st.duration_secs.max(0.0) as u64)
+        )
+    } else {
+        format_time(st.time_secs.max(0.0) as u64)
+    };
+    let time_w = font_15_c
+        .as_ref()
+        .map(|tf| d2d.measure_text_width(&time_str, tf, true))
+        .unwrap_or(80.0 * s);
+    let layout = MainLayout::compute(w, h, s, time_w);
+
+    draw_seekbar(
+        rt,
+        layout.seek_x1,
+        layout.seek_x2,
+        layout.seek_y,
+        progress,
+        s,
+        a,
+        st.focused_control == Some(ControlId::SeekBar),
+    );
+    hits.push(HitZone {
+        rect: layout.seek_rect,
+        id: ControlId::SeekBar,
+    });
+
+    // Left buttons
+    let left_btns = [
+        (
+            layout.play_btn,
+            ControlId::PlayPause,
+            if st.paused { IconId::Play } else { IconId::Pause },
+        ),
+        (
+            layout.vol_btn,
+            ControlId::Volume,
+            if st.settings.muted || st.settings.volume == 0 {
+                IconId::Mute
+            } else {
+                IconId::Volume
+            },
+        ),
+    ];
+    for (r, id, icon) in left_btns {
+        fill_rounded(rt, r, 22.0 * s, colors::BLACK, colors::SHAPE_ALPHA * a);
+        if st.hover_control == Some(id) {
+            fill_rounded(rt, r, 22.0 * s, colors::WHITE, colors::HOVER_ALPHA * a);
+        }
+        draw_icon(
+            &d2d.factory,
+            rt,
+            hex_color(colors::WHITE, a),
+            icon,
+            r.x + r.w * 0.5,
+            r.y + r.h * 0.5,
+            metrics::ICON_BTN_PX * s,
+        );
+        if st.focused_control == Some(id) {
+            draw_focus_ring(rt, r, 22.0 * s, s);
+        }
+        hits.push(HitZone { rect: r, id });
+    }
+    if let Some(nr) = layout.next_btn {
+        fill_rounded(rt, nr, 22.0 * s, colors::BLACK, colors::SHAPE_ALPHA * a);
+        if st.hover_control == Some(ControlId::Next) {
+            fill_rounded(rt, nr, 22.0 * s, colors::WHITE, colors::HOVER_ALPHA * a);
+        }
+        draw_icon(
+            &d2d.factory,
+            rt,
+            hex_color(colors::WHITE, a),
+            IconId::Next,
+            nr.x + nr.w * 0.5,
+            nr.y + nr.h * 0.5,
+            metrics::ICON_BTN_PX * s,
+        );
+        if st.focused_control == Some(ControlId::Next) {
+            draw_focus_ring(rt, nr, 22.0 * s, s);
+        }
+        hits.push(HitZone {
+            rect: nr,
+            id: ControlId::Next,
+        });
+    }
+
+    // Time pill
+    fill_rounded(rt, layout.time_pill, 22.0 * s, colors::BLACK, colors::SHAPE_ALPHA * a);
+    if let Some(ref tf) = font_15_c {
+        d2d.draw_text(
+            rt,
+            &time_str,
+            tf,
+            rect_f(layout.time_pill.x, layout.time_pill.y, layout.time_pill.w, layout.time_pill.h),
+            hex_color(colors::WHITE, a),
+            true,
+        );
+    }
+
+    // Right button group
+    fill_rounded(rt, layout.right_group, 22.0 * s, colors::BLACK, colors::SHAPE_ALPHA * a);
+    let right_btns = [
+        (layout.playlist_btn, ControlId::Playlist, IconId::Playlist, st.panel_open),
+        (layout.popup_btn, ControlId::Popup, IconId::Popup, false),
+        (layout.more_btn, ControlId::More, IconId::More, st.more_open),
+        (layout.fullscreen_btn, ControlId::Fullscreen, IconId::Fullscreen, st.fullscreen),
+    ];
+    for (r, id, icon, pressed) in right_btns {
+        if pressed {
+            fill_rounded(rt, r, 22.0 * s, colors::WHITE, colors::PRESS_ALPHA * a);
+        } else if st.hover_control == Some(id) {
+            fill_rounded(rt, r, 22.0 * s, colors::WHITE, colors::HOVER_ALPHA * a);
+        }
+        draw_icon(
+            &d2d.factory,
+            rt,
+            hex_color(colors::WHITE, a),
+            icon,
+            r.x + r.w * 0.5,
+            r.y + r.h * 0.5,
+            metrics::ICON_BTN_PX * s,
+        );
+        if st.focused_control == Some(id) {
+            draw_focus_ring(rt, r, 22.0 * s, s);
+        }
+        hits.push(HitZone { rect: r, id });
+    }
+
+    // Hover playlist small view (DESIGN.md §9, picture 06)
+    if st.hover_view_open && !st.more_open && !st.panel_open {
+        let items = &st.active_playlist.items;
+        let show_count = items.len().min(5);
+        if show_count > 0 {
+            let cur = st.current_index.unwrap_or(0);
+            let start = if items.len() <= 5 || cur < 2 {
+                0
+            } else if cur + 3 > items.len() {
+                items.len() - 5
+            } else {
+                cur - 2
+            };
+            let mw = metrics::HOVER_VIEW_W * s;
+            let pad = metrics::MENU_PAD * s;
+            let row_h = metrics::MENU_ROW_H * s;
+            let mh = pad * 2.0 + show_count as f32 * row_h;
+            let mx = w - metrics::CONTROLS_SIDE * s - mw;
+            let my = h - metrics::MORE_MENU_BOTTOM * s - mh;
+            fill_rounded(rt, HitRect::new(mx, my, mw, mh), metrics::MENU_RADIUS * s, colors::PANEL, 1.0);
+            for offset in 0..show_count {
+                let idx = start + offset;
+                let item = &items[idx];
+                let rr = HitRect::new(mx + pad, my + pad + offset as f32 * row_h, mw - pad * 2.0, row_h);
+                let is_cur = st.current_index == Some(idx);
+                if is_cur || st.hover_control == Some(ControlId::HoverItem(idx)) {
+                    fill_rounded(rt, rr, metrics::MENU_ROW_RADIUS * s, colors::ROW_ACTIVE, 1.0);
+                }
+                if let Some(ref tf) = font_15 {
+                    let num = format!("{}", idx + 1);
+                    d2d.draw_text(
+                        rt,
+                        &num,
+                        tf,
+                        rect_f(rr.x + 12.0 * s, rr.y, 26.0 * s, rr.h),
+                        hex_color(colors::TEXT_2, 1.0),
+                        true,
+                    );
+                    d2d.draw_text(
+                        rt,
+                        &item.name,
+                        tf,
+                        rect_f(rr.x + 38.0 * s, rr.y, (rr.w - 50.0 * s).max(1.0), rr.h),
+                        hex_color(if is_cur { colors::ACCENT } else { colors::TEXT_1 }, 1.0),
+                        false,
+                    );
+                }
+                hits.push(HitZone {
+                    rect: rr,
+                    id: ControlId::HoverItem(idx),
+                });
+            }
+        }
+    }
+
+    // More menu (DESIGN.md §8, pictures 04 & 05)
+    if st.more_open {
+        render_more_menu(d2d, rt, w, h, st, font_15.as_ref(), font_15_r.as_ref(), hits);
+    }
+}
+
+fn more_root_rows(st: &RenderState<'_>) -> Vec<(&'static str, String)> {
+    let audio_val = st
+        .audio_tracks
+        .iter()
+        .find(|t| t.selected)
+        .map(|t| format_lang_label(t.lang.as_deref(), t.title.as_deref()))
+        .unwrap_or_else(|| st.s.off.to_string());
+    let sub_val = st
+        .sub_tracks
+        .iter()
+        .find(|t| t.selected)
+        .map(|t| format_lang_label(t.lang.as_deref(), t.title.as_deref()))
+        .unwrap_or_else(|| st.s.off.to_string());
+    vec![
+        (st.s.speed, format_speed(st.settings.speed)),
+        (st.s.audio_language, audio_val),
+        (st.s.video_light, format_light(st.settings.video_light)),
+        (st.s.subtitles, sub_val),
+        (st.s.shuffle, on_off_label(st.s, st.settings.shuffle).to_string()),
+        (st.s.repeat, repeat_label(st.s, st.settings.repeat).to_string()),
+        (st.s.play_next, on_off_label(st.s, st.settings.play_next).to_string()),
+    ]
+}
+
+fn more_page_choices(st: &RenderState<'_>) -> (&'static str, Vec<(String, bool)>) {
+    match st.more_page {
+        MorePage::Root => ("", vec![]),
+        MorePage::Speed => {
+            let mut v = Vec::new();
+            let mut sp = 0.5_f64;
+            while sp <= 4.01 {
+                v.push((format_speed(sp), (st.settings.speed - sp).abs() < 0.01));
+                sp += 0.5;
+            }
+            (st.s.speed, v)
+        }
+        MorePage::Audio => {
+            let v = st
+                .audio_tracks
+                .iter()
+                .map(|t| (format_lang_label(t.lang.as_deref(), t.title.as_deref()), t.selected))
+                .collect();
+            (st.s.audio_language, v)
+        }
+        MorePage::VideoLight => {
+            let v = (100..=200)
+                .step_by(20)
+                .map(|l| (format_light(l), st.settings.video_light == l))
+                .collect();
+            (st.s.video_light, v)
+        }
+        MorePage::Subtitles => {
+            let any_sel = st.sub_tracks.iter().any(|t| t.selected);
+            let mut v = vec![(st.s.off.to_string(), !any_sel)];
+            for t in st.sub_tracks {
+                v.push((format_lang_label(t.lang.as_deref(), t.title.as_deref()), t.selected));
+            }
+            v.push((st.s.add_file.to_string(), false));
+            (st.s.subtitles, v)
+        }
+        MorePage::Shuffle => (
+            st.s.shuffle,
+            vec![
+                (st.s.off.to_string(), !st.settings.shuffle),
+                (st.s.on.to_string(), st.settings.shuffle),
+            ],
+        ),
+        MorePage::Repeat => (
+            st.s.repeat,
+            vec![
+                (st.s.off.to_string(), st.settings.repeat == contracts::RepeatMode::Off),
+                (st.s.one.to_string(), st.settings.repeat == contracts::RepeatMode::One),
+                (st.s.all.to_string(), st.settings.repeat == contracts::RepeatMode::All),
+            ],
+        ),
+        MorePage::PlayNext => (
+            st.s.play_next,
+            vec![
+                (st.s.on.to_string(), st.settings.play_next),
+                (st.s.off.to_string(), !st.settings.play_next),
+            ],
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_more_menu(
+    d2d: &D2DContext,
+    rt: &ID2D1RenderTarget,
+    w: f32,
+    h: f32,
+    st: &RenderState<'_>,
+    font_15: Option<&windows::Win32::Graphics::DirectWrite::IDWriteTextFormat>,
+    font_15_r: Option<&windows::Win32::Graphics::DirectWrite::IDWriteTextFormat>,
+    hits: &mut Vec<HitZone<ControlId>>,
+) {
+    let s = st.scale;
+    let mw = metrics::MORE_MENU_W * s;
+    let pad = metrics::MENU_PAD * s;
+    let row_h = metrics::MENU_ROW_H * s;
+    let mx = (w - metrics::CONTROLS_SIDE * s - mw).max(8.0 * s);
+    let max_h = (h - metrics::MORE_MENU_BOTTOM * s - 16.0 * s).max(row_h + pad * 2.0);
+
+    let (row_count, header_title, choices) = if st.more_page == MorePage::Root {
+        (7usize, "", vec![])
+    } else {
+        let (title, ch) = more_page_choices(st);
+        (ch.len() + 1, title, ch)
+    };
+
+    let content_h = pad * 2.0 + row_count as f32 * row_h;
+    let mh = content_h.min(max_h);
+    let my = h - metrics::MORE_MENU_BOTTOM * s - mh;
+    let menu_r = HitRect::new(mx, my, mw, mh);
+
+    fill_rounded(rt, menu_r, metrics::MENU_RADIUS * s, colors::PANEL, 1.0);
+
+    let scroll = st.more_scroll.clamp(0.0, (content_h - mh).max(0.0));
+    unsafe {
+        rt.PushAxisAlignedClip(
+            &rect_f(menu_r.x, menu_r.y + pad, menu_r.w, (menu_r.h - pad * 2.0).max(1.0)),
+            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        );
+    }
+
+    if st.more_page == MorePage::Root {
+        let rows = more_root_rows(st);
+        for (idx, (label, val)) in rows.iter().enumerate() {
+            let rr = HitRect::new(mx + pad, my + pad + idx as f32 * row_h - scroll, mw - pad * 2.0, row_h);
+            if st.hover_control == Some(ControlId::MoreRow(idx)) {
+                fill_rounded(rt, rr, metrics::MENU_ROW_RADIUS * s, colors::ROW_ACTIVE, 1.0);
+            }
+            if let Some(tf) = font_15 {
+                d2d.draw_text(
+                    rt,
+                    label,
+                    tf,
+                    rect_f(rr.x + 12.0 * s, rr.y, rr.w * 0.55, rr.h),
+                    hex_color(colors::TEXT_1, 1.0),
+                    false,
+                );
+            }
+            if let Some(tf_r) = font_15_r {
+                d2d.draw_text(
+                    rt,
+                    val,
+                    tf_r,
+                    rect_f(rr.x + rr.w * 0.45, rr.y, rr.w * 0.55 - 30.0 * s, rr.h),
+                    hex_color(colors::TEXT_2, 1.0),
+                    true,
+                );
+            }
+            draw_icon(
+                &d2d.factory,
+                rt,
+                hex_color(colors::TEXT_2, 1.0),
+                IconId::ChevronRight,
+                rr.x + rr.w - 16.0 * s,
+                rr.y + rr.h * 0.5,
+                metrics::ICON_CHEVRON_PX * s,
+            );
+            hits.push(HitZone {
+                rect: rr,
+                id: ControlId::MoreRow(idx),
+            });
+        }
+    } else {
+        // Back row
+        let back_r = HitRect::new(mx + pad, my + pad - scroll, mw - pad * 2.0, row_h);
+        if st.hover_control == Some(ControlId::MoreBack) {
+            fill_rounded(rt, back_r, metrics::MENU_ROW_RADIUS * s, colors::ROW_ACTIVE, 1.0);
+        }
+        draw_icon(
+            &d2d.factory,
+            rt,
+            hex_color(colors::TEXT_1, 1.0),
+            IconId::Back,
+            back_r.x + 20.0 * s,
+            back_r.y + back_r.h * 0.5,
+            metrics::ICON_PANEL_PX * s,
+        );
+        if let Some(tf) = font_15 {
+            d2d.draw_text(
+                rt,
+                header_title,
+                tf,
+                rect_f(back_r.x + 42.0 * s, back_r.y, (back_r.w - 54.0 * s).max(1.0), back_r.h),
+                hex_color(colors::TEXT_1, 1.0),
+                false,
+            );
+        }
+        hits.push(HitZone {
+            rect: back_r,
+            id: ControlId::MoreBack,
+        });
+
+        for (idx, (label, selected)) in choices.iter().enumerate() {
+            let rr = HitRect::new(mx + pad, my + pad + (idx + 1) as f32 * row_h - scroll, mw - pad * 2.0, row_h);
+            if st.hover_control == Some(ControlId::MoreChoice(idx)) {
+                fill_rounded(rt, rr, metrics::MENU_ROW_RADIUS * s, colors::ROW_ACTIVE, 1.0);
+            }
+            if let Some(tf) = font_15 {
+                d2d.draw_text(
+                    rt,
+                    label,
+                    tf,
+                    rect_f(rr.x + 42.0 * s, rr.y, (rr.w - 54.0 * s).max(1.0), rr.h),
+                    hex_color(if *selected { colors::ACCENT } else { colors::TEXT_1 }, 1.0),
+                    true,
+                );
+            }
+            hits.push(HitZone {
+                rect: rr,
+                id: ControlId::MoreChoice(idx),
+            });
+        }
+    }
+
+    unsafe { rt.PopAxisAlignedClip() };
+}
+
+pub fn render_side_panel(
+    d2d: &D2DContext,
+    surface: &mut PanelSurface,
+    w: f32,
+    h: f32,
+    st: &PanelRenderState<'_>,
+    hits: &mut Vec<HitZone<PanelHit>>,
+) {
+    hits.clear();
+    let s = st.scale;
+    let header_h = metrics::PANEL_HEADER_H * s;
+    let footer_h = metrics::PANEL_FOOTER_H * s;
+    let active = st.playlists.get(st.active_idx).copied();
+
+    let font_15 = d2d.create_text_format(st.lang, 15.0 * s, false, HAlign::Left).ok();
+    let font_15_sb = d2d.create_text_format(st.lang, 15.0 * s, true, HAlign::Left).ok();
+    let font_15_r = d2d.create_text_format(st.lang, 15.0 * s, false, HAlign::Right).ok();
+    let font_13 = d2d.create_text_format(st.lang, 13.0 * s, false, HAlign::Left).ok();
+
+    // Load visible thumbnails before BeginDraw or on rt directly.
+    let mut loaded_thumbs = Vec::new();
+    if let Some(pl) = active {
+        let list_h = (h - header_h - footer_h).max(1.0);
+        for (i, item) in pl.items.iter().enumerate() {
+            if item.kind != MediaKind::Video {
+                loaded_thumbs.push(None);
+                continue;
+            }
+            let row_h = metrics::PANEL_ITEM_VIDEO_H * s;
+            let ry = header_h + i as f32 * row_h - st.scroll_y;
+            if ry + row_h >= header_h && ry <= header_h + list_h {
+                let hash = util::path_hash_hex(&item.path);
+                let png = st.thumb_dir.join(format!("{hash}.png"));
+                loaded_thumbs.push(surface.get_or_load_thumb(d2d, &hash, &png));
+            } else {
+                loaded_thumbs.push(None);
+            }
+        }
+    }
+
+    surface.begin_draw(colors::PANEL);
+    let rt = surface.render_target();
+
+    // Left border divider when floating over video
+    fill_rect(&rt, HitRect::new(0.0, 0.0, (1.0 * s).max(1.0), h), colors::DIVIDER, 1.0);
+
+    // Header (52 high)
+    if st.edit_mode {
+        let field_r = HitRect::new(12.0 * s, 8.0 * s, (w - 60.0 * s).max(40.0 * s), 36.0 * s);
+        fill_rounded(&rt, field_r, 8.0 * s, colors::FIELD_BG, 1.0);
+        draw_rounded_outline(&rt, field_r, 8.0 * s, colors::TRACK, 1.0, (1.0 * s).max(1.0));
+        if let Some(ref tf) = font_15 {
+            d2d.draw_text(
+                &rt,
+                st.edit_name,
+                tf,
+                rect_f(field_r.x + 10.0 * s, field_r.y, (field_r.w - 20.0 * s).max(1.0), field_r.h),
+                hex_color(colors::TEXT_1, 1.0),
+                false,
+            );
+        }
+        hits.push(HitZone {
+            rect: field_r,
+            id: PanelHit::NameField,
+        });
+    } else if let Some(pl) = active {
+        let title_r = HitRect::new(4.0 * s, 4.0 * s, (w - 56.0 * s).max(40.0 * s), 44.0 * s);
+        if st.hover_hit == Some(PanelHit::TitleDropdown) {
+            fill_rounded(&rt, title_r, 8.0 * s, colors::ROW_ACTIVE, 1.0);
+        }
+        if let Some(ref tf) = font_15_sb {
+            let max_tw = (title_r.w - 36.0 * s).max(1.0);
+            let tw = d2d.measure_text_width(&pl.name, tf, false).min(max_tw);
+            d2d.draw_text(
+                &rt,
+                &pl.name,
+                tf,
+                rect_f(12.0 * s, 0.0, tw + 4.0 * s, header_h),
+                hex_color(colors::TEXT_1, 1.0),
+                false,
+            );
+            draw_icon(
+                &d2d.factory,
+                &rt,
+                hex_color(colors::TEXT_2, 1.0),
+                IconId::Down,
+                12.0 * s + tw + 16.0 * s,
+                header_h * 0.5,
+                metrics::ICON_PANEL_PX * s,
+            );
+        }
+        hits.push(HitZone {
+            rect: title_r,
+            id: PanelHit::TitleDropdown,
+        });
+    }
+
+    let close_r = HitRect::new(w - 48.0 * s, 4.0 * s, 44.0 * s, 44.0 * s);
+    if st.hover_hit == Some(PanelHit::ClosePanel) {
+        fill_rounded(&rt, close_r, 22.0 * s, colors::ROW_ACTIVE, 1.0);
+    }
+    draw_icon(
+        &d2d.factory,
+        &rt,
+        hex_color(colors::TEXT_1, 1.0),
+        IconId::Close,
+        close_r.x + close_r.w * 0.5,
+        close_r.y + close_r.h * 0.5,
+        metrics::ICON_PANEL_PX * s,
+    );
+    hits.push(HitZone {
+        rect: close_r,
+        id: PanelHit::ClosePanel,
+    });
+
+    fill_rect(&rt, HitRect::new(0.0, header_h - 1.0, w, (1.0 * s).max(1.0)), colors::DIVIDER, 1.0);
+
+    // Items list
+    let list_y = header_h;
+    let list_h = (h - header_h - footer_h).max(1.0);
+    unsafe {
+        rt.PushAxisAlignedClip(
+            &rect_f(0.0, list_y, w, list_h),
+            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        );
+    }
+
+    if let Some(pl) = active {
+        let mut y = list_y - st.scroll_y;
+        for (idx, item) in pl.items.iter().enumerate() {
+            let is_video = item.kind == MediaKind::Video;
+            let row_h = if is_video {
+                metrics::PANEL_ITEM_VIDEO_H * s
+            } else {
+                metrics::PANEL_ITEM_MUSIC_H * s
+            };
+            if y + row_h >= list_y && y <= list_y + list_h {
+                let rr = HitRect::new(0.0, y, w, row_h);
+                let is_cur = st.current_index == Some(idx)
+                    || st.playing_path.is_some_and(|p| p == item.path.as_path());
+                if is_cur || st.hover_hit == Some(PanelHit::ItemPlay(idx)) {
+                    fill_rect(&rt, rr, colors::ROW_ACTIVE, 1.0);
+                }
+
+                let right_reserve = if st.edit_mode { 84.0 * s } else { 12.0 * s };
+
+                if is_video {
+                    let tx = 12.0 * s;
+                    let ty = y + (row_h - metrics::THUMB_H * s) * 0.5;
+                    let tw = metrics::THUMB_W * s;
+                    let th = metrics::THUMB_H * s;
+                    let tr = HitRect::new(tx, ty, tw, th);
+                    fill_rounded(&rt, tr, 6.0 * s, colors::ROW_ACTIVE, 1.0);
+                    if let Some(Some(bmp)) = loaded_thumbs.get(idx) {
+                        unsafe {
+                            rt.DrawBitmap(
+                                bmp,
+                                Some(&rect_f(tr.x, tr.y, tr.w, tr.h)),
+                                1.0,
+                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                                None,
+                            );
+                        }
+                    }
+                    if let Some(prog) = (st.progress_fn)(&item.path)
+                        && prog > 0.01
+                    {
+                        let bar_h = 3.0 * s;
+                        fill_rect(
+                            &rt,
+                            HitRect::new(tr.x, tr.y + tr.h - bar_h, tr.w * prog.clamp(0.0, 1.0), bar_h),
+                            colors::ACCENT,
+                            1.0,
+                        );
+                    }
+                    let text_x = tx + tw + 12.0 * s;
+                    let text_w = (w - text_x - right_reserve).max(1.0);
+                    if let Some(ref tf) = font_15 {
+                        d2d.draw_text(
+                            &rt,
+                            &item.name,
+                            tf,
+                            rect_f(text_x, y + 16.0 * s, text_w, 22.0 * s),
+                            hex_color(if is_cur { colors::ACCENT } else { colors::TEXT_1 }, 1.0),
+                            false,
+                        );
+                    }
+                    if let (Some(dur), Some(tf)) = (item.duration_secs, font_13.as_ref()) {
+                        d2d.draw_text(
+                            &rt,
+                            &format_time(dur),
+                            tf,
+                            rect_f(text_x, y + 38.0 * s, text_w, 20.0 * s),
+                            hex_color(colors::TEXT_2, 1.0),
+                            true,
+                        );
+                    }
+                } else {
+                    // Music row: 44 high, number + name
+                    if let Some(ref tf) = font_15 {
+                        d2d.draw_text(
+                            &rt,
+                            &format!("{}", idx + 1),
+                            tf,
+                            rect_f(12.0 * s, y, 26.0 * s, row_h),
+                            hex_color(colors::TEXT_2, 1.0),
+                            true,
+                        );
+                        d2d.draw_text(
+                            &rt,
+                            &item.name,
+                            tf,
+                            rect_f(38.0 * s, y, (w - 38.0 * s - right_reserve).max(1.0), row_h),
+                            hex_color(if is_cur { colors::ACCENT } else { colors::TEXT_1 }, 1.0),
+                            false,
+                        );
+                    }
+                }
+
+                if st.edit_mode {
+                    let btn = 36.0 * s;
+                    let by = y + (row_h - btn) * 0.5;
+                    let up_r = HitRect::new(w - btn * 2.0 - 8.0 * s, by, btn, btn);
+                    let rm_r = HitRect::new(w - btn - 4.0 * s, by, btn, btn);
+                    if st.hover_hit == Some(PanelHit::ItemMoveUp(idx)) {
+                        fill_rounded(&rt, up_r, 8.0 * s, colors::TRACK, 0.25);
+                    }
+                    if st.hover_hit == Some(PanelHit::ItemRemove(idx)) {
+                        fill_rounded(&rt, rm_r, 8.0 * s, colors::TRACK, 0.25);
+                    }
+                    draw_icon(
+                        &d2d.factory,
+                        &rt,
+                        hex_color(if idx > 0 { colors::TEXT_1 } else { colors::SWITCH_OFF }, 1.0),
+                        IconId::Up,
+                        up_r.x + up_r.w * 0.5,
+                        up_r.y + up_r.h * 0.5,
+                        metrics::ICON_PANEL_PX * s,
+                    );
+                    draw_icon(
+                        &d2d.factory,
+                        &rt,
+                        hex_color(colors::TEXT_1, 1.0),
+                        IconId::Close,
+                        rm_r.x + rm_r.w * 0.5,
+                        rm_r.y + rm_r.h * 0.5,
+                        metrics::ICON_PANEL_PX * s,
+                    );
+                    hits.push(HitZone {
+                        rect: HitRect::new(0.0, y, (up_r.x - 2.0).max(1.0), row_h),
+                        id: PanelHit::ItemPlay(idx),
+                    });
+                    hits.push(HitZone {
+                        rect: up_r,
+                        id: PanelHit::ItemMoveUp(idx),
+                    });
+                    hits.push(HitZone {
+                        rect: rm_r,
+                        id: PanelHit::ItemRemove(idx),
+                    });
+                } else {
+                    hits.push(HitZone {
+                        rect: rr,
+                        id: PanelHit::ItemPlay(idx),
+                    });
+                }
+            }
+            y += row_h;
+        }
+    }
+
+    unsafe { rt.PopAxisAlignedClip() };
+
+    // Picker dropdown under header
+    if st.picker_open {
+        let row_h = 44.0 * s;
+        let ph = st.playlists.len() as f32 * row_h + 8.0 * s;
+        let pr = HitRect::new(8.0 * s, header_h + 4.0 * s, (w - 16.0 * s).max(1.0), ph);
+        fill_rounded(&rt, pr, 10.0 * s, colors::PANEL, 1.0);
+        draw_rounded_outline(&rt, pr, 10.0 * s, colors::DIVIDER, 1.0, (1.0 * s).max(1.0));
+        for (idx, pl) in st.playlists.iter().enumerate() {
+            let rr = HitRect::new(pr.x + 4.0 * s, pr.y + 4.0 * s + idx as f32 * row_h, pr.w - 8.0 * s, row_h);
+            if st.hover_hit == Some(PanelHit::PickerItem(idx)) {
+                fill_rounded(&rt, rr, 8.0 * s, colors::ROW_ACTIVE, 1.0);
+            }
+            if let Some(ref tf) = font_15 {
+                d2d.draw_text(
+                    &rt,
+                    &pl.name,
+                    tf,
+                    rect_f(rr.x + 12.0 * s, rr.y, (rr.w - 24.0 * s).max(1.0), rr.h),
+                    hex_color(
+                        if idx == st.active_idx {
+                            colors::ACCENT
+                        } else {
+                            colors::TEXT_1
+                        },
+                        1.0,
+                    ),
+                    false,
+                );
+            }
+            hits.push(HitZone {
+                rect: rr,
+                id: PanelHit::PickerItem(idx),
+            });
+        }
+    }
+
+    // Add popup menu above footer
+    if st.add_menu_open {
+        let row_h = 44.0 * s;
+        let rows = [
+            (st.s.select_files, PanelHit::AddSelectFiles),
+            (st.s.add_folder, PanelHit::AddFolder),
+            (st.s.new_playlist, PanelHit::AddNewPlaylist),
+        ];
+        let mh = row_h * rows.len() as f32 + 8.0 * s;
+        let mr = HitRect::new(8.0 * s, h - footer_h - mh - 4.0 * s, (w - 16.0 * s).max(1.0), mh);
+        fill_rounded(&rt, mr, 10.0 * s, colors::PANEL, 1.0);
+        draw_rounded_outline(&rt, mr, 10.0 * s, colors::DIVIDER, 1.0, (1.0 * s).max(1.0));
+        for (i, (label, id)) in rows.iter().enumerate() {
+            let rr = HitRect::new(mr.x + 4.0 * s, mr.y + 4.0 * s + i as f32 * row_h, mr.w - 8.0 * s, row_h);
+            if st.hover_hit == Some(*id) {
+                fill_rounded(&rt, rr, 8.0 * s, colors::ROW_ACTIVE, 1.0);
+            }
+            if let Some(ref tf) = font_15 {
+                d2d.draw_text(
+                    &rt,
+                    label,
+                    tf,
+                    rect_f(rr.x + 12.0 * s, rr.y, (rr.w - 24.0 * s).max(1.0), rr.h),
+                    hex_color(colors::TEXT_1, 1.0),
+                    false,
+                );
+            }
+            hits.push(HitZone { rect: rr, id: *id });
+        }
+    }
+
+    // Footer (52 high, divider above)
+    let fy = h - footer_h;
+    fill_rect(&rt, HitRect::new(0.0, fy, w, (1.0 * s).max(1.0)), colors::DIVIDER, 1.0);
+    let add_r = HitRect::new(4.0 * s, fy + 4.0 * s, 96.0 * s, 44.0 * s);
+    if st.hover_hit == Some(PanelHit::AddButton) {
+        fill_rounded(&rt, add_r, 8.0 * s, colors::ROW_ACTIVE, 1.0);
+    }
+    draw_icon(
+        &d2d.factory,
+        &rt,
+        hex_color(colors::TEXT_1, 1.0),
+        IconId::Plus,
+        add_r.x + 20.0 * s,
+        add_r.y + 22.0 * s,
+        metrics::ICON_PANEL_PX * s,
+    );
+    if let Some(ref tf) = font_15 {
+        d2d.draw_text(
+            &rt,
+            st.s.add,
+            tf,
+            rect_f(add_r.x + 36.0 * s, add_r.y, 56.0 * s, 44.0 * s),
+            hex_color(colors::TEXT_1, 1.0),
+            false,
+        );
+    }
+    hits.push(HitZone {
+        rect: add_r,
+        id: PanelHit::AddButton,
+    });
+
+    let is_now_playing = active.is_some_and(|p| p.is_now_playing);
+    if is_now_playing {
+        let sw_w = 34.0 * s;
+        let sw_h = 20.0 * s;
+        let sw_x = w - 12.0 * s - sw_w;
+        let sw_y = fy + (footer_h - sw_h) * 0.5;
+        let sw_r = HitRect::new(sw_x, sw_y, sw_w, sw_h);
+        if let Some(ref tf_r) = font_15_r {
+            d2d.draw_text(
+                &rt,
+                st.s.auto,
+                tf_r,
+                rect_f(sw_x - 74.0 * s, fy, 66.0 * s, footer_h),
+                hex_color(colors::TEXT_2, 1.0),
+                false,
+            );
+        }
+        fill_rounded(
+            &rt,
+            sw_r,
+            10.0 * s,
+            if st.auto_playlist {
+                colors::ACCENT
+            } else {
+                colors::SWITCH_OFF
+            },
+            1.0,
+        );
+        let knob_r = 6.0 * s;
+        let knob_cx = if st.auto_playlist {
+            sw_x + sw_w - 4.0 * s - knob_r
+        } else {
+            sw_x + 4.0 * s + knob_r
+        };
+        if let Ok(b) = unsafe {
+            rt.CreateSolidColorBrush(
+                &hex_color(
+                    if st.auto_playlist {
+                        colors::SWITCH_KNOB_ON
+                    } else {
+                        colors::WHITE
+                    },
+                    1.0,
+                ),
+                None,
+            )
+        } {
+            unsafe {
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: knob_cx,
+                            y: sw_y + sw_h * 0.5,
+                        },
+                        radiusX: knob_r,
+                        radiusY: knob_r,
+                    },
+                    &b,
+                );
+            }
+        }
+        hits.push(HitZone {
+            rect: HitRect::new(sw_x - 72.0 * s, fy + 4.0 * s, sw_w + 76.0 * s, 44.0 * s),
+            id: PanelHit::AutoSwitch,
+        });
+    } else {
+        let ed_r = HitRect::new(w - 86.0 * s, fy + 4.0 * s, 78.0 * s, 44.0 * s);
+        if st.hover_hit == Some(PanelHit::EditDone) {
+            fill_rounded(&rt, ed_r, 8.0 * s, colors::ROW_ACTIVE, 1.0);
+        }
+        if let Some(ref tf_r) = font_15_r {
+            d2d.draw_text(
+                &rt,
+                if st.edit_mode { st.s.done } else { st.s.edit },
+                tf_r,
+                rect_f(ed_r.x, ed_r.y, ed_r.w - 8.0 * s, ed_r.h),
+                hex_color(
+                    if st.edit_mode {
+                        colors::ACCENT
+                    } else {
+                        colors::TEXT_1
+                    },
+                    1.0,
+                ),
+                false,
+            );
+        }
+        hits.push(HitZone {
+            rect: ed_r,
+            id: PanelHit::EditDone,
+        });
+    }
+
+    let _ = surface.end_draw();
+}

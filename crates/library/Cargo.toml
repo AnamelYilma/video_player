@@ -1,0 +1,9 @@
+[package]
+name = "library"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+contracts.workspace = true
+util.workspace = true
