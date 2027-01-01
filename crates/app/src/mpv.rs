@@ -274,7 +274,7 @@ impl MpvPlayer {
             ("sub-auto", "no"), // We run our own non-blocking one-shot sidecar scan (LNG-4).
             ("sub-ass-override", "no"),
             ("sub-scale-by-window", "no"), // Exact pixel sizing from DESIGN.md §4.
-            ("sub-font", "Segoe UI Variable Text"),
+            ("sub-font", "Segoe UI Semibold"),
             ("sub-border-style", "background-box"),
             ("sub-shadow-offset", "5"), // Space between the text and the edge of its box.
             ("sub-margin-y", "32"),
@@ -528,12 +528,13 @@ impl MpvPlayer {
             &argb(st.sub_back_color, st.sub_back_opacity),
         );
         // Without a real box behind it, text needs an outline to be readable on a bright film.
-        let outline = st.sub_back_opacity < 30;
-        self.set_prop_f64("sub-border-size", if outline { 1.6 } else { 0.0 });
-        self.set_prop_str("sub-border-color", &argb(6, st.sub_opacity));
+        let outline = st.sub_opacity * (100 - st.sub_back_opacity) * 85 / 10000;
+        self.set_prop_f64("sub-outline-size", 1.2);
+        self.set_prop_str("sub-outline-color", &argb(6, outline));
         // 100 stops a little under the top edge.
         self.set_prop_i64("sub-pos", (100 - st.sub_position * 96 / 100) as i64);
-        // Styled (ASS) subtitles keep their own look until the user changes something.
+        // Subtitles keep their own look until the user changes something. Then "strip" drops colors and
+        // sizes written inside the file, which "force" leaves in place over the user's choice.
         let plain = contracts::Settings::default();
         let changed = (st.sub_size, st.sub_position, st.sub_color, st.sub_opacity)
             != (
@@ -544,7 +545,7 @@ impl MpvPlayer {
             )
             || (st.sub_back_color, st.sub_back_opacity)
                 != (plain.sub_back_color, plain.sub_back_opacity);
-        self.set_prop_str("sub-ass-override", if changed { "force" } else { "no" });
+        self.set_prop_str("sub-ass-override", if changed { "strip" } else { "no" });
     }
 
     pub fn set_sub_visible(&self, visible: bool) {
