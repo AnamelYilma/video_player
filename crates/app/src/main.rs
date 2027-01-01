@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
-use text::{Strings, detect_windows_language, popup_mode_label, strings};
+use text::{Strings, detect_windows_language, picture_label, popup_mode_label, strings};
 use ui_state::{ControlId, HitRect, HitZone, MorePage, PanelHit, panel_width_px};
 use util::{
     aspect_locked_size, detect_media_kind, display_name, format_light, format_speed, format_time,
@@ -88,8 +88,13 @@ const TIMER_FADE_TICK: usize = 2;
 const TIMER_HOVER_OPEN: usize = 3;
 const TIMER_HOVER_CLOSE: usize = 4;
 const TIMER_TOAST_FADE: usize = 5;
-const TIMER_OPENING_GRACE: usize = 6;
 const TIMER_SAVE_RESUME: usize = 7;
+const TIMER_SEEK_FLUSH: usize = 8;
+const TIMER_VOLUME_CLOSE: usize = 9;
+/// Space between low subtitles and the bottom of the picture.
+const SUB_MARGIN: f32 = 32.0;
+// Key presses inside this window become one mpv seek (keeps holding Right smooth).
+const SEEK_BATCH_MS: u32 = 120;
 
 const APP_ICON_ID: usize = 1; // res/app.rc
 const TIME_REDRAW_MS: u128 = 100;
@@ -163,8 +168,23 @@ struct App {
     toast_sticky: bool,
     toast_fade_start: Option<Instant>,
     hover_control: Option<ControlId>,
+    hover_from: Option<ControlId>,
+    hover_t: f32,
+    hover_start: Option<Instant>,
+    volume_open: bool,
+    /// Volume bar or style slider being dragged.
+    slider_drag: Option<ControlId>,
+    bar_secs: f64,
+    bar_from: f64,
+    bar_start: Option<Instant>,
     focused_control: Option<ControlId>,
     seeking_drag: bool,
+    seek_pending: f64,
+    seek_timer: bool,
+    picture_mode: usize,
+    /// Black sheet over the picture while a file opens. It fades away on the first frame.
+    cover_alpha: f32,
+    cover_fade_start: Option<Instant>,
     more_open: bool,
     more_page: MorePage,
     more_scroll: f32,
@@ -539,17 +559,23 @@ impl App {
         if let Some(ref mpv) = self.mpv {
             let s = self.scale();
             let min_px = 14.0 * s;
-            let px = ((video_h_px as f32) * 0.039).max(min_px);
+            let px =
+                ((video_h_px as f32) * 0.039).max(min_px) * (self.settings.sub_size as f32 / 100.0);
             mpv.set_sub_font_size(px as f64);
-            let margin = if self.controls_visible && self.controls_alpha > 0.05 {
+            let base = (SUB_MARGIN * s).round() as i64;
+            // Low subtitles step up while the controls are on screen.
+            let low = (video_h_px * self.settings.sub_position) as f32 / 100.0 < 92.0 * s;
+            let margin = if low && self.controls_visible && self.controls_alpha > 0.05 {
                 (92.0 * s).round() as i64
             } else {
-                (32.0 * s).round() as i64
+                base
             };
             mpv.set_sub_margin_y(margin);
             // Hide subtitles when an open More menu overlaps the subtitle area (DESIGN.md §11).
             let sub_top = video_h_px as f32 - margin as f32 - px * 1.4;
             let overlaps = self.more_open
+                && self.more_page != MorePage::SubStyle // The user needs to see the change.
+                && self.settings.sub_position < 20
                 && self.more_menu_rect.is_some_and(|r| {
                     r.y + r.h >= sub_top && r.x < (get_client_size(self.video_hwnd).0 as f32 * 0.72)
                 });
@@ -561,6 +587,7 @@ impl App {
         (self.controls_visible && self.controls_alpha > 0.01)
             || (self.toast_text.is_some() && self.toast_alpha > 0.01)
             || self.error.is_some()
+            || self.cover_alpha > 0.0
             || self.is_empty_state()
             || (self.current_kind == MediaKind::Music && self.playing_path.is_some())
     }
@@ -599,6 +626,9 @@ impl App {
             let _ = ClientToScreen(self.video_hwnd, &mut pt);
         }
 
+        if self.bar_start.is_none() {
+            self.bar_secs = self.time_secs;
+        }
         let song_title = self
             .playing_path
             .as_deref()
@@ -628,6 +658,10 @@ impl App {
             controls_visible: self.controls_visible,
             controls_alpha: self.controls_alpha,
             hover_control: self.hover_control,
+            hover_from: self.hover_from,
+            hover_t: self.hover_t,
+            volume_open: self.volume_open,
+            bar_secs: self.bar_secs,
             focused_control: self.focused_control,
             more_open: self.more_open,
             more_page: self.more_page,
@@ -638,6 +672,8 @@ impl App {
             toast_alpha: self.toast_alpha,
             error: error_ref,
             empty_state: self.is_empty_state(),
+            cover_alpha: self.cover_alpha,
+            picture_mode: self.picture_mode,
             audio_tracks: &self.audio_tracks,
             sub_tracks: &self.sub_tracks,
             hover_playlist: hover_pl,
@@ -794,7 +830,12 @@ impl App {
     }
 
     fn start_hide_controls(&mut self) {
-        if self.more_open || self.hover_view_open || self.seeking_drag {
+        if self.more_open
+            || self.hover_view_open
+            || self.volume_open
+            || self.seeking_drag
+            || self.slider_drag.is_some()
+        {
             return;
         }
         unsafe {
@@ -962,12 +1003,20 @@ impl App {
         self.pending_sidecar_subs.clear();
         self.eof_handled = false;
         self.time_secs = 0.0;
+        self.bar_start = None;
+        self.seek_pending = 0.0;
         self.duration_secs = 0.0;
         self.paused = false;
         self.resume_dirty = false;
         self.error = None;
         self.playing_path = Some(path.to_path_buf());
         self.current_kind = detect_media_kind(path).unwrap_or(MediaKind::Video);
+        self.cover_fade_start = None;
+        self.cover_alpha = if self.animations_enabled && self.current_kind == MediaKind::Video {
+            1.0
+        } else {
+            0.0
+        };
 
         let title = display_name(path);
         let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
@@ -977,6 +1026,7 @@ impl App {
 
         if !path.exists() {
             self.error = Some((ErrorKind::Missing, title));
+            self.cover_alpha = 0.0;
             if let Some(ref mpv) = self.mpv {
                 mpv.stop();
             }
@@ -992,18 +1042,10 @@ impl App {
             mpv.set_video_light(self.settings.video_light);
             if !mpv.load_file(path, resume) {
                 self.error = Some((ErrorKind::CannotPlay, title));
+                self.cover_alpha = 0.0;
                 self.render_all();
                 return;
             }
-        }
-
-        unsafe {
-            SetTimer(
-                Some(self.main_hwnd),
-                TIMER_OPENING_GRACE,
-                metrics::OPENING_GRACE_MS as u32,
-                None,
-            );
         }
 
         // Non-blocking one-shot sidecar subtitle scan (LNG-4).
@@ -1198,7 +1240,9 @@ impl App {
                 }
                 MpvEventKind::TimePos(t) => {
                     let t = t.max(0.0);
-                    self.time_secs = t;
+                    if self.seek_pending == 0.0 && !self.seek_timer {
+                        self.time_secs = t;
+                    }
                     self.resume_dirty = true;
                     if t > 0.05 && !self.playback_started_for_thumbs {
                         self.playback_started_for_thumbs = true;
@@ -1256,7 +1300,16 @@ impl App {
                         }
                     }
                 }
+                MpvEventKind::PlaybackRestart => {
+                    if self.cover_alpha > 0.0 && self.cover_fade_start.is_none() {
+                        self.cover_fade_start = Some(Instant::now());
+                        unsafe {
+                            SetTimer(Some(self.main_hwnd), TIMER_FADE_TICK, 16, None);
+                        }
+                    }
+                }
                 MpvEventKind::LoadError => {
+                    self.cover_alpha = 0.0;
                     if let Some(ref p) = self.playing_path {
                         let kind = if p.exists() {
                             ErrorKind::CannotPlay
@@ -1269,7 +1322,6 @@ impl App {
                 }
                 MpvEventKind::StartFile
                 | MpvEventKind::VideoReconfig
-                | MpvEventKind::PlaybackRestart
                 | MpvEventKind::EofReached(false)
                 | MpvEventKind::Shutdown => {}
             }
@@ -1347,10 +1399,130 @@ impl App {
         let target = (self.time_secs + delta)
             .clamp(0.0, self.duration_secs.max(self.time_secs + delta.max(0.0)));
         self.time_secs = target;
-        if let Some(ref mpv) = self.mpv {
+        self.seek_pending += delta;
+        // The first press moves at once; presses that follow quickly are joined.
+        if !self.seek_timer {
+            self.seek_timer = true;
+            self.flush_seek();
+            unsafe {
+                SetTimer(Some(self.main_hwnd), TIMER_SEEK_FLUSH, SEEK_BATCH_MS, None);
+            }
+        }
+        self.glide_bar();
+        self.show_toast(format_time(target as u64), false);
+    }
+
+    fn flush_seek(&mut self) {
+        let delta = std::mem::take(&mut self.seek_pending);
+        if delta != 0.0
+            && let Some(ref mpv) = self.mpv
+        {
             mpv.seek_rel(delta);
         }
-        self.show_toast(format_time(target as u64), false);
+    }
+
+    fn on_seek_timer(&mut self) {
+        if self.seek_pending == 0.0 {
+            self.seek_timer = false;
+            unsafe {
+                let _ = KillTimer(Some(self.main_hwnd), TIMER_SEEK_FLUSH);
+            }
+        }
+        self.flush_seek();
+    }
+
+    fn apply_sub_style(&self) {
+        if let Some(ref mpv) = self.mpv {
+            mpv.set_sub_style(&self.settings);
+        }
+        let (_, vh) = get_client_size(self.video_hwnd);
+        self.update_sub_scale(vh);
+    }
+
+    /// Moves the slider under the pointer: volume bar or a subtitle style row.
+    fn drag_slider(&mut self, id: ControlId, x: f32, y: f32) {
+        let Some(zone) = self.overlay_hits.iter().find(|z| z.id == id) else {
+            return;
+        };
+        let s = self.scale();
+        match id {
+            ControlId::VolumeBar => {
+                let btn = HitRect::new(zone.rect.x, zone.rect.y + zone.rect.h, zone.rect.w, 0.0);
+                let (_, track) = ui_state::volume_bar(btn, s);
+                let frac = ((track.y + track.h - y) / track.h).clamp(0.0, 1.0);
+                self.settings.volume = (frac * metrics::VOLUME_MAX as f32).round() as i32;
+                self.settings.muted = false;
+                if let Some(ref mpv) = self.mpv {
+                    mpv.set_muted(false);
+                    mpv.set_volume(self.settings.volume);
+                }
+            }
+            ControlId::StyleSlider(row) => {
+                let Some((_, min, max)) = render::style_value(&self.settings, row) else {
+                    return;
+                };
+                let track = ui_state::style_track(zone.rect, s);
+                let frac = ((x - track.x) / track.w).clamp(0.0, 1.0);
+                let value = min + (frac * (max - min) as f32).round() as i32;
+                let st = &mut self.settings;
+                match row {
+                    0 => st.sub_size = value,
+                    1 => st.sub_position = value,
+                    3 => st.sub_opacity = value,
+                    _ => st.sub_back_opacity = value,
+                }
+                self.apply_sub_style();
+            }
+            _ => return,
+        }
+        self.render_overlay_now();
+    }
+
+    /// Starts the glide of the line from where it is drawn now to the new time.
+    fn glide_bar(&mut self) {
+        if self.animations_enabled {
+            self.bar_from = self.bar_secs;
+            self.bar_start = Some(Instant::now());
+            self.start_fade_tick();
+        }
+    }
+
+    fn start_fade_tick(&self) {
+        unsafe {
+            SetTimer(Some(self.main_hwnd), TIMER_FADE_TICK, 16, None);
+        }
+    }
+
+    /// The volume bar opens on hover and closes shortly after the pointer leaves it.
+    fn update_volume_bar(&mut self) {
+        let over = matches!(
+            self.hover_control,
+            Some(ControlId::Volume) | Some(ControlId::VolumeBar)
+        );
+        if over && !self.more_open {
+            self.volume_open = true;
+            self.hover_view_open = false;
+        } else if self.volume_open {
+            unsafe {
+                SetTimer(
+                    Some(self.main_hwnd),
+                    TIMER_VOLUME_CLOSE,
+                    metrics::HOVER_CLOSE_MS as u32,
+                    None,
+                );
+            }
+        }
+    }
+
+    fn set_hover(&mut self, hit: Option<ControlId>) {
+        self.hover_from = self.hover_control;
+        self.hover_control = hit;
+        self.hover_t = 1.0;
+        if self.animations_enabled {
+            self.hover_t = 0.0;
+            self.hover_start = Some(Instant::now());
+            self.start_fade_tick();
+        }
     }
 
     fn cycle_audio_lang(&mut self) {
@@ -1407,11 +1579,20 @@ impl App {
         }
     }
 
+    /// Picture shape for this run of the app. Each start is Fit again, so a new film is never distorted.
+    fn set_picture_mode(&mut self, idx: usize) {
+        self.picture_mode = idx;
+        if let Some(ref mpv) = self.mpv {
+            mpv.set_picture(contracts::PICTURE_MODES[idx]);
+        }
+        self.show_toast(picture_label(self.s(), idx).to_string(), false);
+    }
+
     fn cycle_light(&mut self) {
         let next = if self.settings.video_light >= metrics::LIGHT_MAX {
             metrics::LIGHT_MIN
         } else {
-            self.settings.video_light + metrics::LIGHT_STEP
+            self.settings.video_light + metrics::LIGHT_MENU_STEP
         };
         self.set_light(next);
     }
@@ -1598,6 +1779,7 @@ impl App {
                         if let Some(ref mpv) = self.mpv {
                             mpv.seek_abs_exact(t);
                         }
+                        self.glide_bar();
                     }
                     self.seeking_drag = true;
                     unsafe {
@@ -1628,6 +1810,7 @@ impl App {
             },
             ControlId::More => {
                 self.hover_view_open = false;
+                self.volume_open = false;
                 self.more_open = !self.more_open;
                 self.more_page = MorePage::Root;
                 self.more_scroll = 0.0;
@@ -1644,8 +1827,26 @@ impl App {
                 self.post_syscommand(if zoomed { SC_RESTORE } else { SC_MAXIMIZE });
             }
             ControlId::MoreBack => {
-                self.more_page = MorePage::Root;
+                self.more_page = if self.more_page == MorePage::SubStyle {
+                    self.persist_settings();
+                    MorePage::Subtitles
+                } else {
+                    MorePage::Root
+                };
                 self.more_scroll = 0.0;
+                self.render_overlay_now();
+                let (_, vh) = get_client_size(self.video_hwnd);
+                self.update_sub_scale(vh);
+            }
+            ControlId::VolumeBar | ControlId::StyleSlider(_) => {}
+            ControlId::StyleColor(row, i) => {
+                if row == 2 {
+                    self.settings.sub_color = i as i32;
+                } else {
+                    self.settings.sub_back_color = i as i32;
+                }
+                self.persist_settings();
+                self.apply_sub_style();
                 self.render_overlay_now();
             }
             ControlId::MoreRow(idx) => {
@@ -1653,15 +1854,23 @@ impl App {
                     0 => MorePage::Speed,
                     1 => MorePage::Audio,
                     2 => MorePage::VideoLight,
-                    3 => MorePage::Subtitles,
-                    4 => MorePage::Shuffle,
-                    5 => MorePage::Repeat,
+                    3 => MorePage::Picture,
+                    4 => MorePage::Subtitles,
+                    5 => MorePage::Shuffle,
+                    6 => MorePage::Repeat,
                     _ => MorePage::PlayNext,
                 };
                 self.more_scroll = 0.0;
                 self.render_overlay_now();
             }
             ControlId::MoreChoice(idx) => {
+                if self.more_page == MorePage::Subtitles && idx == self.sub_tracks.len() + 2 {
+                    self.more_page = MorePage::SubStyle;
+                    self.more_scroll = 0.0;
+                    self.render_overlay_now();
+                    self.apply_sub_style();
+                    return;
+                }
                 match self.more_page {
                     MorePage::Speed => {
                         let sp = metrics::SPEED_MIN + idx as f64 * metrics::SPEED_STEP;
@@ -1686,13 +1895,14 @@ impl App {
                         }
                     }
                     MorePage::VideoLight => {
-                        let light = 100 + idx as i32 * 20;
+                        let light = metrics::LIGHT_MIN + idx as i32 * metrics::LIGHT_MENU_STEP;
                         self.settings.video_light = light;
                         if let Some(ref mpv) = self.mpv {
                             mpv.set_video_light(light);
                         }
                         self.persist_settings();
                     }
+                    MorePage::Picture => self.set_picture_mode(idx),
                     MorePage::Subtitles => {
                         if idx == 0 {
                             if let Some(ref mpv) = self.mpv {
@@ -1723,7 +1933,7 @@ impl App {
                         self.settings.play_next = idx == 0;
                         self.persist_settings();
                     }
-                    MorePage::Root => {}
+                    MorePage::Root | MorePage::SubStyle => {}
                 }
                 self.more_page = MorePage::Root;
                 self.more_scroll = 0.0;
@@ -1980,6 +2190,9 @@ impl App {
             x if x == b'0' as u32 => {
                 self.set_light(self.settings.video_light - metrics::LIGHT_STEP)
             }
+            x if x == b'R' as u32 => {
+                self.set_picture_mode((self.picture_mode + 1) % contracts::PICTURE_MODES.len())
+            }
             x if x == b'N' as u32 => self.play_next(),
             x if x == b'P' as u32 => {
                 if self.popup_mode {
@@ -2012,6 +2225,9 @@ impl App {
                     self.sync_child_windows();
                 } else if self.fullscreen {
                     self.toggle_fullscreen();
+                } else if !is_repeat {
+                    // Holding Esc to leave full screen must not also close the player.
+                    self.handle_control_click(ControlId::WinClose, 0.0, false);
                 }
             }
             _ => return false,
@@ -2170,6 +2386,10 @@ unsafe extern "system" fn overlay_wnd_proc(
                         app.render_overlay_now();
                         return;
                     }
+                    if let Some(id) = app.slider_drag {
+                        app.drag_slider(id, mx, my);
+                        return;
+                    }
                     let hit = app
                         .overlay_hits
                         .iter()
@@ -2177,7 +2397,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                         .find(|z| z.rect.contains(mx, my))
                         .map(|z| z.id);
                     if hit != app.hover_control {
-                        app.hover_control = hit;
+                        app.set_hover(hit);
+                        app.update_volume_bar();
                         if matches!(
                             hit,
                             Some(ControlId::Playlist) | Some(ControlId::HoverItem(_))
@@ -2218,7 +2439,9 @@ unsafe extern "system" fn overlay_wnd_proc(
                     && let Some(app) = guard.as_mut()
                 {
                     app.tracking_overlay_mouse = false;
-                    if app.hover_control.take().is_some() {
+                    if app.hover_control.is_some() {
+                        app.set_hover(None);
+                        app.update_volume_bar();
                         app.render_overlay_now();
                     }
                     if app.hover_view_open {
@@ -2258,7 +2481,13 @@ unsafe extern "system" fn overlay_wnd_proc(
                         .rev()
                         .find(|z| z.rect.contains(mx, my))
                         .map(|z| z.id);
-                    if let Some(id) = hit {
+                    if let Some(id @ (ControlId::VolumeBar | ControlId::StyleSlider(_))) = hit {
+                        app.slider_drag = Some(id);
+                        unsafe {
+                            let _ = SetCapture(hwnd);
+                        }
+                        app.drag_slider(id, mx, my);
+                    } else if let Some(id) = hit {
                         app.handle_control_click(id, mx, true);
                     } else if app.more_open {
                         app.more_open = false;
@@ -2279,9 +2508,13 @@ unsafe extern "system" fn overlay_wnd_proc(
             APP.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut()
                     && let Some(app) = guard.as_mut()
-                    && app.seeking_drag
+                    && (app.seeking_drag || app.slider_drag.is_some())
                 {
                     app.seeking_drag = false;
+                    if app.slider_drag.take().is_some() {
+                        app.persist_settings();
+                        app.update_volume_bar();
+                    }
                     unsafe {
                         let _ = ReleaseCapture();
                     }
@@ -2475,6 +2708,9 @@ unsafe extern "system" fn main_wnd_proc(
                             let _ = ShowWindow(app.overlay_hwnd, SW_HIDE);
                             let _ = KillTimer(Some(app.main_hwnd), TIMER_FADE_TICK);
                         }
+                        // The fade clock stopped, so the sheet must not wait for it.
+                        app.cover_alpha = 0.0;
+                        app.cover_fade_start = None;
                     } else {
                         app.sync_child_windows();
                     }
@@ -2747,6 +2983,7 @@ unsafe extern "system" fn main_wnd_proc(
                         && !app.more_open
                         && !app.hover_view_open
                         && !app.seeking_drag
+                        && app.slider_drag.is_none()
                     {
                         app.start_hide_controls();
                     }
@@ -2762,14 +2999,17 @@ unsafe extern "system" fn main_wnd_proc(
                     match wparam.0 {
                         // Keeps ticking while a menu blocks hiding, so they hide after it closes.
                         TIMER_HIDE_CONTROLS => app.start_hide_controls(),
+                        TIMER_SEEK_FLUSH => app.on_seek_timer(),
                         TIMER_FADE_TICK => {
                             let mut keep = false;
                             if app.fade_target != app.controls_alpha {
                                 let elapsed = app.fade_start.elapsed().as_millis() as f32;
                                 let t = (elapsed / metrics::FADE_MS as f32).clamp(0.0, 1.0);
+                                let eased = 1.0 - (1.0 - t).powi(3);
                                 app.controls_alpha =
-                                    app.fade_from + (app.fade_target - app.fade_from) * t;
+                                    app.fade_from + (app.fade_target - app.fade_from) * eased;
                                 if t >= 1.0 {
+                                    app.controls_alpha = app.fade_target;
                                     if app.fade_target <= 0.01 {
                                         app.controls_visible = false;
                                         app.controls_alpha = 0.0;
@@ -2777,6 +3017,40 @@ unsafe extern "system" fn main_wnd_proc(
                                     }
                                     let (_, vh) = get_client_size(app.video_hwnd);
                                     app.update_sub_scale(vh);
+                                } else {
+                                    keep = true;
+                                }
+                            }
+                            if let Some(start) = app.hover_start {
+                                let t = start.elapsed().as_millis() as f32
+                                    / metrics::HOVER_FADE_MS as f32;
+                                app.hover_t = t.min(1.0);
+                                if t >= 1.0 {
+                                    app.hover_start = None;
+                                } else {
+                                    keep = true;
+                                }
+                            }
+                            if let Some(start) = app.bar_start {
+                                let t = (start.elapsed().as_millis() as f64
+                                    / metrics::OPEN_FADE_MS as f64)
+                                    .min(1.0);
+                                let eased = 1.0 - (1.0 - t).powi(3);
+                                app.bar_secs =
+                                    app.bar_from + (app.time_secs - app.bar_from) * eased;
+                                if t >= 1.0 {
+                                    app.bar_start = None;
+                                } else {
+                                    keep = true;
+                                }
+                            }
+                            if let Some(start) = app.cover_fade_start {
+                                let t = start.elapsed().as_millis() as f32
+                                    / metrics::OPEN_FADE_MS as f32;
+                                // Ease out: most of the picture is there at once.
+                                app.cover_alpha = (1.0 - t).max(0.0).powi(2);
+                                if t >= 1.0 {
+                                    app.cover_fade_start = None;
                                 } else {
                                     keep = true;
                                 }
@@ -2825,6 +3099,19 @@ unsafe extern "system" fn main_wnd_proc(
                                 app.render_overlay_now();
                             }
                         }
+                        TIMER_VOLUME_CLOSE => {
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), TIMER_VOLUME_CLOSE);
+                            }
+                            let over = matches!(
+                                app.hover_control,
+                                Some(ControlId::Volume) | Some(ControlId::VolumeBar)
+                            );
+                            if !over && app.slider_drag.is_none() {
+                                app.volume_open = false;
+                                app.render_overlay_now();
+                            }
+                        }
                         TIMER_TOAST_FADE => {
                             unsafe {
                                 let _ = KillTimer(Some(hwnd), TIMER_TOAST_FADE);
@@ -2840,14 +3127,6 @@ unsafe extern "system" fn main_wnd_proc(
                                     app.toast_alpha = 0.0;
                                     app.render_overlay_now();
                                 }
-                            }
-                        }
-                        TIMER_OPENING_GRACE => {
-                            unsafe {
-                                let _ = KillTimer(Some(hwnd), TIMER_OPENING_GRACE);
-                            }
-                            if app.time_secs < 0.05 && app.error.is_none() {
-                                app.show_controls();
                             }
                         }
                         TIMER_SAVE_RESUME => {
@@ -2940,6 +3219,7 @@ unsafe extern "system" fn main_wnd_proc(
                     && let Some(app) = guard.as_mut()
                 {
                     app.cancel.store(true, Ordering::Relaxed);
+                    app.flush_seek();
                     app.save_current_resume();
                     // Not GetWindowRect: a minimised window reports an off-screen place.
                     let now = normal_placement(hwnd);
@@ -3002,6 +3282,15 @@ fn register_class(hinst: HINSTANCE, name: PCWSTR, proc_fn: WNDPROC, bg: HBRUSH, 
 fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    mpv::preload();
+    // No loading cursor: a new thread starts with the hourglass, and Windows shows its own start
+    // cursor until the app has waited for a message once.
+    set_cursor_visible(true);
+    unsafe {
+        let timer = SetTimer(None, 0, 1, None);
+        let _ = GetMessageW(&mut MSG::default(), None, 0, 0);
+        let _ = KillTimer(None, timer);
     }
 
     let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default().into() };
@@ -3233,8 +3522,21 @@ fn main() {
         toast_sticky: false,
         toast_fade_start: None,
         hover_control: None,
+        hover_from: None,
+        hover_t: 1.0,
+        hover_start: None,
+        volume_open: false,
+        slider_drag: None,
+        bar_secs: 0.0,
+        bar_from: 0.0,
+        bar_start: None,
         focused_control: None,
         seeking_drag: false,
+        seek_pending: 0.0,
+        seek_timer: false,
+        picture_mode: 0,
+        cover_alpha: 0.0,
+        cover_fade_start: None,
         more_open: false,
         more_page: MorePage::Root,
         more_scroll: 0.0,
@@ -3282,10 +3584,13 @@ fn main() {
         if let Ok(mut guard) = cell.try_borrow_mut()
             && let Some(app) = guard.as_mut()
         {
+            // Known before the first draw, or the empty screen flashes before the video.
+            app.playing_path = cli_args.first().cloned();
+            // First WM_SIZE (maximised start) runs before APP exists, so sync here.
+            app.sync_child_windows();
+            app.apply_sub_style();
             if !cli_args.is_empty() {
                 app.open_paths(&cli_args);
-            } else {
-                app.sync_child_windows();
             }
         }
     });
