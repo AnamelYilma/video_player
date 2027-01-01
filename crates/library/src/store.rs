@@ -3,7 +3,10 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use contracts::metrics::{LIGHT_MAX, LIGHT_MIN, SPEED_MAX, SPEED_MIN, VOLUME_MAX, VOLUME_MIN};
+use contracts::metrics::{
+    LIGHT_MAX, LIGHT_MIN, SPEED_MAX, SPEED_MIN, SUB_OPACITY_MIN, SUB_SIZE_MAX, SUB_SIZE_MIN,
+    VOLUME_MAX, VOLUME_MIN,
+};
 use contracts::{
     Language, MediaKind, Playlist, PlaylistItem, RepeatMode, ResumeEntry, Settings, WindowRect,
 };
@@ -33,6 +36,11 @@ pub fn data_dir() -> PathBuf {
 /// `%LOCALAPPDATA%\video-player\thumbnails\`
 pub fn thumbnails_dir() -> PathBuf {
     data_dir().join("thumbnails")
+}
+
+/// Compiled picture shaders, kept by mpv. Without them each start compiles them again (0.7 s).
+pub fn shader_cache_dir() -> PathBuf {
+    data_dir().join("shaders")
 }
 
 pub fn settings_path() -> PathBuf {
@@ -196,6 +204,15 @@ fn settings_to_json(s: &Settings) -> Json {
         opt_str(&s.preferred_audio_lang),
     );
     m.insert("video_light".into(), Json::Int(s.video_light as i64));
+    m.insert("sub_size_percent".into(), Json::Int(s.sub_size as i64));
+    m.insert("sub_height".into(), Json::Int(s.sub_position as i64));
+    m.insert("sub_text_color".into(), Json::Int(s.sub_color as i64));
+    m.insert("sub_text_opacity".into(), Json::Int(s.sub_opacity as i64));
+    m.insert("sub_back_color".into(), Json::Int(s.sub_back_color as i64));
+    m.insert(
+        "sub_back_opacity".into(),
+        Json::Int(s.sub_back_opacity as i64),
+    );
     m.insert("auto_playlist".into(), Json::Bool(s.auto_playlist));
     m.insert("shuffle".into(), Json::Bool(s.shuffle));
     m.insert(
@@ -257,6 +274,29 @@ fn settings_from_json(json: &Json) -> Settings {
     }
     if let Some(v) = json.get("video_light").and_then(Json::as_i64) {
         s.video_light = (v as i32).clamp(LIGHT_MIN, LIGHT_MAX);
+    }
+    let last_color = contracts::SUB_COLORS.len() as i64 - 1;
+    for (key, field, min, max) in [
+        (
+            "sub_size_percent",
+            &mut s.sub_size,
+            SUB_SIZE_MIN as i64,
+            SUB_SIZE_MAX as i64,
+        ),
+        ("sub_height", &mut s.sub_position, 0, 100),
+        ("sub_text_color", &mut s.sub_color, 0, last_color),
+        (
+            "sub_text_opacity",
+            &mut s.sub_opacity,
+            SUB_OPACITY_MIN as i64,
+            100,
+        ),
+        ("sub_back_color", &mut s.sub_back_color, 0, last_color),
+        ("sub_back_opacity", &mut s.sub_back_opacity, 0, 100),
+    ] {
+        if let Some(v) = json.get(key).and_then(Json::as_i64) {
+            *field = v.clamp(min, max) as i32;
+        }
     }
     if let Some(v) = json.get("auto_playlist").and_then(Json::as_bool) {
         s.auto_playlist = v;
@@ -527,6 +567,12 @@ mod tests {
                 height: 720,
             }),
             language_override: Some(Language::Amharic),
+            sub_size: 150,
+            sub_position: 100,
+            sub_color: 1,
+            sub_opacity: 70,
+            sub_back_color: 3,
+            sub_back_opacity: 35,
         };
         save_settings_to(&path, &settings).expect("save settings");
         assert_eq!(load_settings_from(&path), settings);
