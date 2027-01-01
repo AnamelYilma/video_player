@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "app"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "contracts",
  "library",
@@ -15,11 +15,11 @@ dependencies = [
 
 [[package]]
 name = "contracts"
-version = "1.0.0"
+version = "1.1.0"
 
 [[package]]
 name = "library"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "contracts",
  "util",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "text"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "contracts",
  "windows",
@@ -70,7 +70,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "util"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "contracts",
 ]
