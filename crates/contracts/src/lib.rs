@@ -40,24 +40,25 @@ pub mod metrics {
     pub const THUMB_PX_W: u32 = 208;
     pub const THUMB_PX_H: u32 = 117;
 
-    pub const BTN_SIZE: f32 = 44.0;
-    pub const BTN_RADIUS: f32 = 22.0;
+    pub const BTN_SIZE: f32 = 36.0;
+    pub const BTN_RADIUS: f32 = 18.0;
     pub const ICON_BTN_PX: f32 = 22.0;
     pub const ICON_PANEL_PX: f32 = 18.0;
     pub const ICON_CHEVRON_PX: f32 = 16.0;
-    pub const SEEKBAR_CENTRE_FROM_BOTTOM: f32 = 72.0;
+    pub const SEEKBAR_CENTRE_FROM_BOTTOM: f32 = 52.0;
     pub const SEEKBAR_H: f32 = 4.0;
     pub const SEEKBAR_KNOB_D: f32 = 12.0;
     pub const SEEKBAR_HIT_H: f32 = 24.0;
-    pub const CONTROLS_BOTTOM: f32 = 12.0;
+    pub const CONTROLS_BOTTOM: f32 = 4.0;
+    pub const WINDOW_BUTTONS_TOP: f32 = 12.0;
     pub const CONTROLS_SIDE: f32 = 16.0;
     pub const RESIZE_EDGE: f32 = 12.0;
     pub const RESIZE_CORNER: f32 = 32.0;
     /// Window buttons plus the space above them; the rest of the strip moves the window.
-    pub const TITLE_STRIP_H: f32 = 56.0;
+    pub const TITLE_STRIP_H: f32 = 48.0;
 
     pub const MORE_MENU_W: f32 = 312.0;
-    pub const MORE_MENU_BOTTOM: f32 = 92.0;
+    pub const MORE_MENU_BOTTOM: f32 = 72.0;
     pub const HOVER_VIEW_W: f32 = 296.0;
     pub const MENU_RADIUS: f32 = 12.0;
     pub const MENU_PAD: f32 = 8.0;
@@ -79,8 +80,8 @@ pub mod metrics {
     pub const HOVER_FADE_MS: u64 = 120;
     pub const VOLUME_BAR_H: f32 = 176.0;
     pub const SUB_SIZE_MIN: i32 = 50;
-    pub const SUB_SIZE_MAX: i32 = 200;
-    pub const SUB_OPACITY_MIN: i32 = 10;
+    pub const SUB_SIZE_MAX: i32 = 300;
+    pub const SUB_OPACITY_MIN: i32 = 0;
 
     pub const SPEED_MIN: f64 = 0.5;
     pub const SPEED_MAX: f64 = 8.0;
