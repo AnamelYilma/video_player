@@ -6,9 +6,9 @@
 [Setup]
 AppId={{7E1B7C52-3B0A-4C1E-9D55-5C0B7B0F5A11}
 AppName=Sun Player
-AppVersion=1.0.0
+AppVersion=1.1.0
 AppPublisher=Sun Player
-VersionInfoVersion=1.0.0.0
+VersionInfoVersion=1.1.0.0
 VersionInfoDescription=Sun Player Setup
 VersionInfoProductName=Sun Player
 DefaultDirName={autopf}\Sun Player
