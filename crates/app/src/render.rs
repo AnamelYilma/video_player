@@ -41,8 +41,6 @@ pub struct RenderState<'a> {
     pub hover_from: Option<ControlId>,
     pub hover_t: f32,
     pub volume_open: bool,
-    /// Position drawn on the line. It glides to `time_secs` after a jump.
-    pub bar_secs: f64,
     pub focused_control: Option<ControlId>,
     pub more_open: bool,
     pub more_page: MorePage,
@@ -272,7 +270,7 @@ fn draw_window_buttons(
     let pad = 6.0 * s;
     let group_w = btn * 3.0 + pad * 2.0;
     let x = w - metrics::CONTROLS_SIDE * s - group_w;
-    let y = metrics::CONTROLS_BOTTOM * s;
+    let y = metrics::WINDOW_BUTTONS_TOP * s;
     let radius = metrics::BTN_RADIUS * s;
     fill_rounded(
         rt,
@@ -517,7 +515,7 @@ pub fn render_overlay(
         }
     }
 
-    // Toast message pill at top center (DESIGN.md §11)
+    // Toast message pill just above the timeline, centre (DESIGN.md §11)
     if let Some(toast) = st.toast_text
         && st.toast_alpha > 0.01
         && let Some(ref tf) = font_18_sb
@@ -525,7 +523,12 @@ pub fn render_overlay(
         let tw = d2d.measure_text_width(toast, tf, true);
         let ph = 40.0 * s;
         let pw = tw + 36.0 * s;
-        let pr = HitRect::new((w - pw) * 0.5, 24.0 * s, pw, ph);
+        let pr = HitRect::new(
+            (w - pw) * 0.5,
+            h - (metrics::SEEKBAR_CENTRE_FROM_BOTTOM + 16.0) * s - ph,
+            pw,
+            ph,
+        );
         fill_rounded(
             rt,
             brush,
@@ -562,7 +565,7 @@ pub fn render_overlay(
     }
 
     let progress = if st.duration_secs > 0.0 {
-        st.bar_secs / st.duration_secs
+        st.time_secs / st.duration_secs
     } else {
         0.0
     };
@@ -595,7 +598,7 @@ pub fn render_overlay(
             rt,
             brush,
             layout.play_btn,
-            22.0 * s,
+            metrics::BTN_RADIUS * s,
             colors::BLACK,
             colors::SHAPE_ALPHA * a,
         );
@@ -604,7 +607,7 @@ pub fn render_overlay(
                 rt,
                 brush,
                 layout.play_btn,
-                22.0 * s,
+                metrics::BTN_RADIUS * s,
                 colors::WHITE,
                 colors::HOVER_ALPHA * a * st.hover_level(ControlId::PlayPause),
             );
@@ -627,7 +630,7 @@ pub fn render_overlay(
             metrics::ICON_BTN_PX * s,
         );
         if st.focused_control == Some(ControlId::PlayPause) {
-            draw_focus_ring(rt, brush, layout.play_btn, 22.0 * s, s);
+            draw_focus_ring(rt, brush, layout.play_btn, metrics::BTN_RADIUS * s, s);
         }
         hits.push(HitZone {
             rect: layout.play_btn,
@@ -638,7 +641,7 @@ pub fn render_overlay(
             rt,
             brush,
             layout.right_group,
-            22.0 * s,
+            metrics::BTN_RADIUS * s,
             colors::BLACK,
             colors::SHAPE_ALPHA * a,
         );
@@ -647,7 +650,7 @@ pub fn render_overlay(
                 rt,
                 brush,
                 layout.popup_btn,
-                22.0 * s,
+                metrics::BTN_RADIUS * s,
                 colors::WHITE,
                 colors::HOVER_ALPHA * a * st.hover_level(ControlId::Popup),
             );
@@ -661,8 +664,8 @@ pub fn render_overlay(
             brush,
             stroke,
             IconId::Popup,
-            layout.popup_btn.x + 22.0 * s,
-            layout.popup_btn.y + 22.0 * s,
+            layout.popup_btn.x + metrics::BTN_RADIUS * s,
+            layout.popup_btn.y + metrics::BTN_RADIUS * s,
             metrics::ICON_BTN_PX * s,
         );
         if layout.show_label
@@ -684,7 +687,7 @@ pub fn render_overlay(
             );
         }
         if st.focused_control == Some(ControlId::Popup) {
-            draw_focus_ring(rt, brush, layout.popup_btn, 22.0 * s, s);
+            draw_focus_ring(rt, brush, layout.popup_btn, metrics::BTN_RADIUS * s, s);
         }
         hits.push(HitZone {
             rect: layout.popup_btn,
@@ -700,7 +703,7 @@ pub fn render_overlay(
                     rt,
                     brush,
                     r,
-                    22.0 * s,
+                    metrics::BTN_RADIUS * s,
                     colors::WHITE,
                     colors::HOVER_ALPHA * a * st.hover_level(id),
                 );
@@ -719,7 +722,7 @@ pub fn render_overlay(
                 metrics::ICON_BTN_PX * s,
             );
             if st.focused_control == Some(id) {
-                draw_focus_ring(rt, brush, r, 22.0 * s, s);
+                draw_focus_ring(rt, brush, r, metrics::BTN_RADIUS * s, s);
             }
             hits.push(HitZone { rect: r, id });
         }
@@ -782,7 +785,7 @@ pub fn render_overlay(
             rt,
             brush,
             r,
-            22.0 * s,
+            metrics::BTN_RADIUS * s,
             colors::BLACK,
             colors::SHAPE_ALPHA * a,
         );
@@ -791,7 +794,7 @@ pub fn render_overlay(
                 rt,
                 brush,
                 r,
-                22.0 * s,
+                metrics::BTN_RADIUS * s,
                 colors::WHITE,
                 colors::HOVER_ALPHA * a * st.hover_level(id),
             );
@@ -810,7 +813,7 @@ pub fn render_overlay(
             metrics::ICON_BTN_PX * s,
         );
         if st.focused_control == Some(id) {
-            draw_focus_ring(rt, brush, r, 22.0 * s, s);
+            draw_focus_ring(rt, brush, r, metrics::BTN_RADIUS * s, s);
         }
         hits.push(HitZone { rect: r, id });
     }
@@ -819,7 +822,7 @@ pub fn render_overlay(
             rt,
             brush,
             nr,
-            22.0 * s,
+            metrics::BTN_RADIUS * s,
             colors::BLACK,
             colors::SHAPE_ALPHA * a,
         );
@@ -828,7 +831,7 @@ pub fn render_overlay(
                 rt,
                 brush,
                 nr,
-                22.0 * s,
+                metrics::BTN_RADIUS * s,
                 colors::WHITE,
                 colors::HOVER_ALPHA * a * st.hover_level(ControlId::Next),
             );
@@ -847,7 +850,7 @@ pub fn render_overlay(
             metrics::ICON_BTN_PX * s,
         );
         if st.focused_control == Some(ControlId::Next) {
-            draw_focus_ring(rt, brush, nr, 22.0 * s, s);
+            draw_focus_ring(rt, brush, nr, metrics::BTN_RADIUS * s, s);
         }
         hits.push(HitZone {
             rect: nr,
@@ -860,7 +863,7 @@ pub fn render_overlay(
             rt,
             brush,
             pill,
-            22.0 * s,
+            metrics::BTN_RADIUS * s,
             colors::BLACK,
             colors::SHAPE_ALPHA * a,
         );
@@ -879,7 +882,7 @@ pub fn render_overlay(
         rt,
         brush,
         layout.right_group,
-        22.0 * s,
+        metrics::BTN_RADIUS * s,
         colors::BLACK,
         colors::SHAPE_ALPHA * a,
     );
@@ -904,7 +907,7 @@ pub fn render_overlay(
                 rt,
                 brush,
                 r,
-                22.0 * s,
+                metrics::BTN_RADIUS * s,
                 colors::WHITE,
                 colors::PRESS_ALPHA * a,
             );
@@ -913,7 +916,7 @@ pub fn render_overlay(
                 rt,
                 brush,
                 r,
-                22.0 * s,
+                metrics::BTN_RADIUS * s,
                 colors::WHITE,
                 colors::HOVER_ALPHA * a * st.hover_level(id),
             );
@@ -932,14 +935,14 @@ pub fn render_overlay(
             metrics::ICON_BTN_PX * s,
         );
         if st.focused_control == Some(id) {
-            draw_focus_ring(rt, brush, r, 22.0 * s, s);
+            draw_focus_ring(rt, brush, r, metrics::BTN_RADIUS * s, s);
         }
         hits.push(HitZone { rect: r, id });
     }
 
     if st.volume_open && !st.more_open {
         let (panel, track) = volume_bar(layout.vol_btn, s);
-        fill_rounded(rt, brush, panel, 22.0 * s, colors::PANEL, a);
+        fill_rounded(rt, brush, panel, metrics::BTN_RADIUS * s, colors::PANEL, a);
         if let Some(ref tf) = font_13_c {
             let text = st.settings.volume.to_string();
             let r = rect_f(panel.x, panel.y + 8.0 * s, panel.w, 24.0 * s);
@@ -1147,8 +1150,14 @@ fn draw_style_row(
         st.s.sub_back,
         st.s.sub_back_opacity,
     ][row];
+    let slider = style_value(st.settings, row);
+    let (label_w, label_h) = if slider.is_some() {
+        (r.w - 76.0 * s, 24.0 * s)
+    } else {
+        (108.0 * s, r.h)
+    };
     if let Some(tf) = font {
-        let text_r = rect_f(r.x + 12.0 * s, r.y, 108.0 * s, r.h);
+        let text_r = rect_f(r.x + 12.0 * s, r.y, label_w, label_h);
         d2d.draw_text(
             rt,
             brush,
@@ -1159,16 +1168,18 @@ fn draw_style_row(
             false,
         );
     }
-    let track = style_track(r, s);
-    let mid = r.y + r.h * 0.5;
-    if let Some((value, min, max)) = style_value(st.settings, row) {
+    if let Some((value, min, max)) = slider {
+        let track = style_track(r, s);
+        let mid = track.y + track.h * 0.5;
         let fill = track.w * (value - min) as f32 / (max - min) as f32;
         fill_rounded(rt, brush, track, 2.0 * s, colors::TRACK, 1.0);
-        let filled = HitRect::new(track.x, track.y, fill.max(0.1), track.h);
-        fill_rounded(rt, brush, filled, 2.0 * s, colors::ACCENT, 1.0);
+        if fill > 0.0 {
+            let filled = HitRect::new(track.x, track.y, fill, track.h);
+            fill_rounded(rt, brush, filled, 2.0 * s, colors::ACCENT, 1.0);
+        }
         fill_knob(rt, brush, track.x + fill, mid, 6.0 * s, colors::ACCENT, 1.0);
         if let Some(tf) = font_right {
-            let text_r = rect_f(r.x + r.w - 52.0 * s, r.y, 44.0 * s, r.h);
+            let text_r = rect_f(r.x + r.w - 64.0 * s, r.y, 52.0 * s, label_h);
             let text = format!("{value}%");
             d2d.draw_text(
                 rt,
@@ -1191,9 +1202,11 @@ fn draw_style_row(
     } else {
         st.settings.sub_back_color
     };
-    let step = (r.x + r.w - 6.0 * s - track.x) / contracts::SUB_COLORS.len() as f32;
+    let mid = r.y + r.h * 0.5;
+    let palette_x = r.x + 116.0 * s;
+    let step = (r.x + r.w - 6.0 * s - palette_x) / contracts::SUB_COLORS.len() as f32;
     for (i, color) in contracts::SUB_COLORS.into_iter().enumerate() {
-        let x = track.x + step * (i as f32 + 0.5);
+        let x = palette_x + step * (i as f32 + 0.5);
         let ring = if chosen == i as i32 {
             colors::ACCENT
         } else {
@@ -1209,7 +1222,7 @@ fn draw_style_row(
             1.0,
         );
         fill_knob(rt, brush, x, mid, 8.0 * s, color, 1.0);
-        let cell = HitRect::new(track.x + step * i as f32, r.y, step, r.h);
+        let cell = HitRect::new(palette_x + step * i as f32, r.y, step, r.h);
         if let Some(rect) = intersect_rect(cell, hit) {
             hits.push(HitZone {
                 rect,
@@ -1511,6 +1524,38 @@ fn render_more_menu(
                         back_r.h,
                     ),
                     hex_color(colors::TEXT_1, 1.0),
+                    false,
+                );
+            }
+            if st.more_page == MorePage::SubStyle
+                && let Some(tf) = d2d.text_format(st.lang, 18.0 * s, true, HAlign::Center)
+            {
+                let sample = HitRect::new(
+                    back_r.x + back_r.w - 70.0 * s,
+                    back_r.y + 6.0 * s,
+                    60.0 * s,
+                    32.0 * s,
+                );
+                let style = st.settings;
+                fill_rounded(rt, brush, sample, 6.0 * s, 0x888888, 1.0);
+                fill_rounded(
+                    rt,
+                    brush,
+                    sample,
+                    6.0 * s,
+                    contracts::SUB_COLORS[style.sub_back_color as usize],
+                    style.sub_back_opacity as f32 / 100.0,
+                );
+                d2d.draw_text(
+                    rt,
+                    brush,
+                    "Aa",
+                    &tf,
+                    rect_f(sample.x, sample.y, sample.w, sample.h),
+                    hex_color(
+                        contracts::SUB_COLORS[style.sub_color as usize],
+                        style.sub_opacity as f32 / 100.0,
+                    ),
                     false,
                 );
             }
