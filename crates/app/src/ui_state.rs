@@ -177,9 +177,9 @@ pub fn volume_bar(btn: HitRect, s: f32) -> (HitRect, HitRect) {
 /// Track of a slider row in the subtitle style page.
 pub fn style_track(row: HitRect, s: f32) -> HitRect {
     HitRect::new(
-        row.x + 124.0 * s,
-        row.y + row.h * 0.5 - 2.0 * s,
-        (row.w - 124.0 * s - 58.0 * s).max(1.0),
+        row.x + 14.0 * s,
+        row.y + row.h - 13.0 * s,
+        (row.w - 28.0 * s).max(1.0),
         4.0 * s,
     )
 }
@@ -202,8 +202,8 @@ impl PopupLayout {
     pub fn compute(w: f32, h: f32, s: f32, mode_label_w: f32) -> Self {
         let side = 12.0 * s;
         let btn = metrics::BTN_SIZE * s;
-        let row_y = h - (8.0 + metrics::BTN_SIZE) * s;
-        let seek_y = h - 66.0 * s;
+        let row_y = h - (metrics::CONTROLS_BOTTOM + metrics::BTN_SIZE) * s;
+        let seek_y = h - metrics::SEEKBAR_CENTRE_FROM_BOTTOM * s;
         let seek_hit_h = metrics::SEEKBAR_HIT_H * s;
         let show_label = (w / s) >= metrics::POPUP_HIDE_LABEL_W;
 
@@ -247,9 +247,15 @@ impl PopupLayout {
 pub fn resize_edge(x: i32, y: i32, w: i32, h: i32, s: f32, over_control: bool) -> Option<u32> {
     let edge = (metrics::RESIZE_EDGE * s).round() as i32;
     let corner = (metrics::RESIZE_CORNER * s).round() as i32;
+    // The button row reaches almost to the bottom edge, so only the space under it resizes there.
+    let bottom_edge = if over_control {
+        (metrics::CONTROLS_BOTTOM * s).round() as i32
+    } else {
+        edge
+    };
     let (left, right) = (x < corner, x >= w - corner);
     let (top, bottom) = (y < corner, y >= h - corner);
-    let in_edge = x < edge || x >= w - edge || y < edge || y >= h - edge;
+    let in_edge = x < edge || x >= w - edge || y < edge || y >= h - bottom_edge;
     let in_corner = (left || right) && (top || bottom);
     if !in_edge && (!in_corner || over_control) {
         return None;
@@ -337,6 +343,9 @@ mod tests {
             Some(HTBOTTOMRIGHT)
         );
         assert_eq!(resize_edge(14, 300, 1000, 600, 1.5, false), Some(HTLEFT));
+        // A button near the bottom edge is clickable over its whole height.
+        assert_eq!(resize_edge(500, 592, 1000, 600, 1.0, true), None);
+        assert_eq!(resize_edge(500, 597, 1000, 600, 1.0, true), Some(HTBOTTOM));
     }
 
     #[test]
