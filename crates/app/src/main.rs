@@ -4,6 +4,12 @@ mod d2d;
 mod dialogs;
 mod icons;
 mod mpv;
+mod pgs;
+
+enum SubtitleResult {
+    Sidecars(PathBuf, Vec<PathBuf>),
+    Converted(PathBuf),
+}
 mod render;
 mod ui_state;
 
@@ -174,9 +180,6 @@ struct App {
     volume_open: bool,
     /// Volume bar or style slider being dragged.
     slider_drag: Option<ControlId>,
-    bar_secs: f64,
-    bar_from: f64,
-    bar_start: Option<Instant>,
     focused_control: Option<ControlId>,
     seeking_drag: bool,
     seek_pending: f64,
@@ -216,8 +219,9 @@ struct App {
 
     // Async channels & cancellation
     cancel: Arc<AtomicBool>,
-    subs_tx: Sender<(PathBuf, Vec<PathBuf>)>,
-    subs_rx: Receiver<(PathBuf, Vec<PathBuf>)>,
+    subs_tx: Sender<SubtitleResult>,
+    converting: Option<PathBuf>,
+    subs_rx: Receiver<SubtitleResult>,
     thumb_tx: Sender<PathBuf>,
     thumb_rx: Receiver<PathBuf>,
     thumbs_queued: HashSet<PathBuf>,
@@ -564,9 +568,10 @@ impl App {
             mpv.set_sub_font_size(px as f64);
             let base = (SUB_MARGIN * s).round() as i64;
             // Low subtitles step up while the controls are on screen.
-            let low = (video_h_px * self.settings.sub_position) as f32 / 100.0 < 92.0 * s;
+            let low = (video_h_px * self.settings.sub_position) as f32 / 100.0
+                < metrics::MORE_MENU_BOTTOM * s;
             let margin = if low && self.controls_visible && self.controls_alpha > 0.05 {
-                (92.0 * s).round() as i64
+                (metrics::MORE_MENU_BOTTOM * s).round() as i64
             } else {
                 base
             };
@@ -626,9 +631,6 @@ impl App {
             let _ = ClientToScreen(self.video_hwnd, &mut pt);
         }
 
-        if self.bar_start.is_none() {
-            self.bar_secs = self.time_secs;
-        }
         let song_title = self
             .playing_path
             .as_deref()
@@ -661,7 +663,6 @@ impl App {
             hover_from: self.hover_from,
             hover_t: self.hover_t,
             volume_open: self.volume_open,
-            bar_secs: self.bar_secs,
             focused_control: self.focused_control,
             more_open: self.more_open,
             more_page: self.more_page,
@@ -1003,7 +1004,6 @@ impl App {
         self.pending_sidecar_subs.clear();
         self.eof_handled = false;
         self.time_secs = 0.0;
-        self.bar_start = None;
         self.seek_pending = 0.0;
         self.duration_secs = 0.0;
         self.paused = false;
@@ -1056,7 +1056,7 @@ impl App {
         std::thread::spawn(move || {
             let found = find_sidecar_subtitles(&p_clone);
             if !found.is_empty() && !cancel.load(Ordering::Relaxed) {
-                let _ = tx.send((p_clone, found));
+                let _ = tx.send(SubtitleResult::Sidecars(p_clone, found));
                 let _ = unsafe {
                     PostMessageW(
                         Some(HWND(notify as *mut _)),
@@ -1070,6 +1070,61 @@ impl App {
 
         self.apply_popup_on_top();
         self.render_all();
+    }
+
+    fn selected_pgs(&self) -> Option<(PathBuf, i64)> {
+        let mpv = self.mpv.as_ref()?;
+        let media = self.playing_path.as_ref()?;
+        if !media.extension()?.eq_ignore_ascii_case("mkv")
+            || mpv.get_prop_str("current-tracks/sub/codec")? != "hdmv_pgs_subtitle"
+            || !lang_matches(&mpv.get_prop_str("current-tracks/sub/lang")?, "eng")
+            || mpv.get_prop_str("current-tracks/sub/external").as_deref() == Some("yes")
+        {
+            return None;
+        }
+        let stream = mpv.get_prop_i64("current-tracks/sub/ff-index")?;
+        Some((pgs::cache_path(media, stream)?, stream))
+    }
+
+    fn prepare_subtitles(&mut self, editing: bool) {
+        let Some((output, stream)) = self.selected_pgs() else {
+            return;
+        };
+        if output.is_file() {
+            if let Some(mpv) = &self.mpv {
+                mpv.command(&[
+                    "sub-add",
+                    &output.to_string_lossy(),
+                    "select",
+                    "English (OCR)",
+                    "eng",
+                ]);
+            }
+        } else if editing {
+            if self.converting.is_some() {
+                return;
+            }
+            let Some(media) = self.playing_path.clone() else {
+                return;
+            };
+            self.converting = Some(output.clone());
+            self.show_toast(self.s().sub_converting.to_string(), false);
+            let tx = self.subs_tx.clone();
+            let notify = self.main_hwnd.0 as usize;
+            std::thread::spawn(move || {
+                let _ = pgs::extract(&media, stream, &output);
+                if tx.send(SubtitleResult::Converted(output)).is_ok() {
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(notify as *mut _)),
+                            WM_SUBS_FOUND,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            });
+        }
     }
 
     fn flush_pending_subs(&mut self) {
@@ -1213,6 +1268,7 @@ impl App {
                         self.sub_tracks = subs;
                     }
                     self.flush_pending_subs();
+                    self.prepare_subtitles(false);
                     if !self.applied_preferred_audio
                         && let Some(ref pref) = self.settings.preferred_audio_lang
                         && let Some(tr) = self
@@ -1408,7 +1464,6 @@ impl App {
                 SetTimer(Some(self.main_hwnd), TIMER_SEEK_FLUSH, SEEK_BATCH_MS, None);
             }
         }
-        self.glide_bar();
         self.show_toast(format_time(target as u64), false);
     }
 
@@ -1476,15 +1531,6 @@ impl App {
             _ => return,
         }
         self.render_overlay_now();
-    }
-
-    /// Starts the glide of the line from where it is drawn now to the new time.
-    fn glide_bar(&mut self) {
-        if self.animations_enabled {
-            self.bar_from = self.bar_secs;
-            self.bar_start = Some(Instant::now());
-            self.start_fade_tick();
-        }
     }
 
     fn start_fade_tick(&self) {
@@ -1779,7 +1825,6 @@ impl App {
                         if let Some(ref mpv) = self.mpv {
                             mpv.seek_abs_exact(t);
                         }
-                        self.glide_bar();
                     }
                     self.seeking_drag = true;
                     unsafe {
@@ -1866,6 +1911,7 @@ impl App {
             ControlId::MoreChoice(idx) => {
                 if self.more_page == MorePage::Subtitles && idx == self.sub_tracks.len() + 2 {
                     self.more_page = MorePage::SubStyle;
+                    self.prepare_subtitles(true);
                     self.more_scroll = 0.0;
                     self.render_overlay_now();
                     self.apply_sub_style();
@@ -2885,11 +2931,27 @@ unsafe extern "system" fn main_wnd_proc(
                 if let Ok(mut guard) = cell.try_borrow_mut()
                     && let Some(app) = guard.as_mut()
                 {
-                    while let Ok((media_path, found)) = app.subs_rx.try_recv() {
-                        if app.playing_path.as_ref() == Some(&media_path) && !app.subs_scan_done {
-                            app.subs_scan_done = true;
-                            app.pending_sidecar_subs = found;
-                            app.flush_pending_subs();
+                    while let Ok(result) = app.subs_rx.try_recv() {
+                        match result {
+                            SubtitleResult::Sidecars(media_path, found)
+                                if app.playing_path.as_ref() == Some(&media_path)
+                                    && !app.subs_scan_done =>
+                            {
+                                app.subs_scan_done = true;
+                                app.pending_sidecar_subs = found;
+                                app.flush_pending_subs();
+                            }
+                            SubtitleResult::Converted(output) => {
+                                app.converting = None;
+                                if app.selected_pgs().is_some_and(|(path, _)| path == output) {
+                                    if output.is_file() {
+                                        app.prepare_subtitles(false);
+                                    } else {
+                                        app.show_toast(app.s().sub_failed.to_string(), false);
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -3027,19 +3089,6 @@ unsafe extern "system" fn main_wnd_proc(
                                 app.hover_t = t.min(1.0);
                                 if t >= 1.0 {
                                     app.hover_start = None;
-                                } else {
-                                    keep = true;
-                                }
-                            }
-                            if let Some(start) = app.bar_start {
-                                let t = (start.elapsed().as_millis() as f64
-                                    / metrics::OPEN_FADE_MS as f64)
-                                    .min(1.0);
-                                let eased = 1.0 - (1.0 - t).powi(3);
-                                app.bar_secs =
-                                    app.bar_from + (app.time_secs - app.bar_from) * eased;
-                                if t >= 1.0 {
-                                    app.bar_start = None;
                                 } else {
                                     keep = true;
                                 }
@@ -3527,9 +3576,6 @@ fn main() {
         hover_start: None,
         volume_open: false,
         slider_drag: None,
-        bar_secs: 0.0,
-        bar_from: 0.0,
-        bar_start: None,
         focused_control: None,
         seeking_drag: false,
         seek_pending: 0.0,
@@ -3560,6 +3606,7 @@ fn main() {
         overlay_hits: Vec::new(),
         panel_hits: Vec::new(),
         cancel: Arc::new(AtomicBool::new(false)),
+        converting: None,
         subs_tx,
         subs_rx,
         thumb_tx,
