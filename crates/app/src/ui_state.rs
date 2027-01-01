@@ -41,6 +41,9 @@ pub enum ControlId {
     MoreBack,
     MoreChoice(usize),
     HoverItem(usize),
+    VolumeBar,
+    StyleSlider(usize),
+    StyleColor(usize, usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +69,9 @@ pub enum MorePage {
     Speed,
     Audio,
     VideoLight,
+    Picture,
     Subtitles,
+    SubStyle,
     Shuffle,
     Repeat,
     PlayNext,
@@ -152,6 +157,31 @@ impl MainLayout {
             fullscreen_btn,
         }
     }
+}
+
+/// Volume bar above its button: (panel, track). The panel touches the button, so the pointer can
+/// travel between them without leaving.
+pub fn volume_bar(btn: HitRect, s: f32) -> (HitRect, HitRect) {
+    let h = (metrics::VOLUME_BAR_H * s).min((btn.y - 8.0 * s).max(60.0 * s));
+    let panel = HitRect::new(btn.x, btn.y - h, btn.w, h);
+    let top = 38.0 * s;
+    let track = HitRect::new(
+        btn.x + btn.w * 0.5 - 2.0 * s,
+        panel.y + top,
+        4.0 * s,
+        (h - top - 20.0 * s).max(1.0),
+    );
+    (panel, track)
+}
+
+/// Track of a slider row in the subtitle style page.
+pub fn style_track(row: HitRect, s: f32) -> HitRect {
+    HitRect::new(
+        row.x + 124.0 * s,
+        row.y + row.h * 0.5 - 2.0 * s,
+        (row.w - 124.0 * s - 58.0 * s).max(1.0),
+        4.0 * s,
+    )
 }
 
 /// Computes the pop-up controls geometry (DESIGN.md §10).
@@ -264,6 +294,17 @@ mod tests {
         let pop = PopupLayout::compute(metrics::POPUP_MIN_W as f32, 126.0, 1.0, 120.0);
         assert!(pop.play_btn.x + pop.play_btn.w <= pop.right_group.x);
         assert!(pop.right_group.x + pop.right_group.w <= metrics::POPUP_MIN_W as f32);
+    }
+
+    #[test]
+    fn volume_bar_sits_on_its_button() {
+        let l = MainLayout::compute(1280.0, 720.0, 1.0, 90.0);
+        let (panel, track) = volume_bar(l.vol_btn, 1.0);
+        assert_eq!(panel.y + panel.h, l.vol_btn.y);
+        assert!(track.y > panel.y && track.y + track.h < panel.y + panel.h);
+        // Smallest window: still inside it.
+        let l = MainLayout::compute(metrics::MIN_WINDOW_W as f32, 240.0, 1.0, 90.0);
+        assert!(volume_bar(l.vol_btn, 1.0).0.y >= 0.0);
     }
 
     #[test]
