@@ -181,6 +181,17 @@ pub enum MpvEventKind {
     Shutdown,
 }
 
+/// Loads the 100 MB library while the window is being built. `MpvPlayer::new` then finds it ready.
+pub fn preload() {
+    std::thread::spawn(|| {
+        if let Ok(path) = find_libmpv_path() {
+            let wide = to_wide_null(path.as_os_str());
+            // Kept loaded until the app ends.
+            let _ = unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) };
+        }
+    });
+}
+
 pub struct MpvPlayer {
     module: HMODULE,
     api: MpvApi,
@@ -232,12 +243,24 @@ impl MpvPlayer {
 
         let opts = [
             ("vo", "gpu-next"),
+            // Light filters: the default ones make the first picture about 0.3 s later.
+            ("scale", "spline36"),
+            ("cscale", "bilinear"),
+            ("dscale", "mitchell"),
+            ("dither", "ordered"),
             ("gpu-context", "d3d11"),
             ("d3d11-output-mode", "window"),
             ("hwdec", "auto-safe"),
             ("keep-open", "yes"),
             ("idle", "yes"),
             ("load-scripts", "no"), // Zero Lua script bloat/startup delay (PRF-1, PRF-4).
+            // mpv's own scripts are not covered by load-scripts. The app uses none of them.
+            ("load-stats-overlay", "no"),
+            ("load-console", "no"),
+            ("load-auto-profiles", "no"),
+            ("load-select", "no"),
+            ("load-positioning", "no"),
+            ("load-commands", "no"),
             ("ytdl", "no"),
             ("input-media-keys", "no"), // PRD §6: owner rejected media keys.
             ("audio-pitch-correction", "yes"),
@@ -252,9 +275,8 @@ impl MpvPlayer {
             ("sub-ass-override", "no"),
             ("sub-scale-by-window", "no"), // Exact pixel sizing from DESIGN.md §4.
             ("sub-font", "Segoe UI Variable Text"),
-            ("sub-back-color", "#9E000000"),
-            ("sub-border-style", "opaque-box"),
-            ("sub-border-size", "4"),
+            ("sub-border-style", "background-box"),
+            ("sub-shadow-offset", "5"), // Space between the text and the edge of its box.
             ("sub-margin-y", "32"),
             ("sub-font-size", "28"),
             ("background-color", "#000000"),
@@ -262,6 +284,10 @@ impl MpvPlayer {
         ];
         for (k, v) in opts {
             let _ = player.set_option_str(k, v);
+        }
+        let shaders = library::shader_cache_dir();
+        if std::fs::create_dir_all(&shaders).is_ok() {
+            let _ = player.set_option_str("gpu-shader-cache-dir", &shaders.to_string_lossy());
         }
 
         let status = unsafe { (player.api.initialize)(player.ctx) };
@@ -450,11 +476,37 @@ impl MpvPlayer {
         self.set_prop_flag("mute", muted);
     }
 
-    /// Video light 100%..=200%. 100% resets both gamma and brightness to 0.
+    /// Video light in percent; 100 is the film as it is. Works like a stronger or weaker lamp:
+    /// black stays black, colors keep their tone, and bright parts do not burn out.
     pub fn set_video_light(&self, percent: i32) {
-        let p = (percent.clamp(100, 200) - 100) as f64;
-        self.set_prop_f64("gamma", p * 0.45);
-        self.set_prop_f64("brightness", p * 0.14);
+        if percent == 100 {
+            self.set_prop_str("glsl-shaders", "");
+            return;
+        }
+        let gain = (percent as f64 / 100.0).powf(2.2);
+        let curve = if gain > 1.0 {
+            format!("{gain:.4} / (1.0 + {:.4} * m)", gain - 1.0)
+        } else {
+            format!("{gain:.4}")
+        };
+        let code = format!(
+            "//!HOOK OUTPUT\n//!BIND HOOKED\n//!DESC video light\nvec4 hook() {{\n\
+             vec4 c = HOOKED_tex(HOOKED_pos);\n\
+             vec3 l = pow(max(c.rgb, 0.0), vec3(2.2));\n\
+             float m = min(max(l.r, max(l.g, l.b)), 1.0);\n\
+             c.rgb = pow(l * ({curve}), vec3(1.0 / 2.2));\n\
+             return c;\n}}\n"
+        );
+        let file = library::shader_cache_dir().join(format!("light-{percent}.glsl"));
+        if std::fs::write(&file, code).is_ok() {
+            self.set_prop_str("glsl-shaders", &file.to_string_lossy());
+        }
+    }
+
+    pub fn set_picture(&self, (keep_shape, crop, aspect): (bool, f64, &str)) {
+        self.set_prop_flag("keepaspect", keep_shape);
+        self.set_prop_f64("panscan", crop);
+        self.set_prop_str("video-aspect-override", aspect);
     }
 
     pub fn set_sub_margin_y(&self, margin_px: i64) {
@@ -463,6 +515,36 @@ impl MpvPlayer {
 
     pub fn set_sub_font_size(&self, size_px: f64) {
         self.set_prop_f64("sub-font-size", size_px.max(14.0));
+    }
+
+    pub fn set_sub_style(&self, st: &contracts::Settings) {
+        let argb = |color: i32, opacity: i32| {
+            let alpha = (opacity * 255 + 50) / 100;
+            format!("#{alpha:02X}{:06X}", contracts::SUB_COLORS[color as usize])
+        };
+        self.set_prop_str("sub-color", &argb(st.sub_color, st.sub_opacity));
+        self.set_prop_str(
+            "sub-back-color",
+            &argb(st.sub_back_color, st.sub_back_opacity),
+        );
+        // Without a real box behind it, text needs an outline to be readable on a bright film.
+        let outline = st.sub_back_opacity < 30;
+        self.set_prop_f64("sub-border-size", if outline { 1.6 } else { 0.0 });
+        self.set_prop_str("sub-border-color", &argb(6, st.sub_opacity));
+        // 100 stops a little under the top edge.
+        self.set_prop_i64("sub-pos", (100 - st.sub_position * 96 / 100) as i64);
+        // Styled (ASS) subtitles keep their own look until the user changes something.
+        let plain = contracts::Settings::default();
+        let changed = (st.sub_size, st.sub_position, st.sub_color, st.sub_opacity)
+            != (
+                plain.sub_size,
+                plain.sub_position,
+                plain.sub_color,
+                plain.sub_opacity,
+            )
+            || (st.sub_back_color, st.sub_back_opacity)
+                != (plain.sub_back_color, plain.sub_back_opacity);
+        self.set_prop_str("sub-ass-override", if changed { "force" } else { "no" });
     }
 
     pub fn set_sub_visible(&self, visible: bool) {
