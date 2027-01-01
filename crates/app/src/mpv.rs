@@ -4,6 +4,13 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{FreeLibrary, HMODULE, HWND, LPARAM, WPARAM};
+use windows::Win32::Media::Audio::{
+    AUDCLNT_SHAREMODE_SHARED, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole,
+    eRender,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{PCSTR, PCWSTR};
@@ -190,6 +197,30 @@ pub fn preload() {
             let _ = unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) };
         }
     });
+}
+
+/// Wakes the sound device while the rest starts. mpv shows no picture before the sound is open,
+/// which took up to 0.3 s when the PC was slow.
+pub fn preload_audio() {
+    std::thread::spawn(|| {
+        let _ = unsafe { hold_audio_device(std::time::Duration::from_secs(5)) };
+    });
+}
+
+unsafe fn hold_audio_device(time: std::time::Duration) -> windows::core::Result<()> {
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let format = client.GetMixFormat()?;
+        let opened = client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, format, None);
+        CoTaskMemFree(Some(format as *const c_void));
+        opened?;
+        // Never started, so it plays nothing. It only keeps the device awake until mpv has it.
+        std::thread::sleep(time);
+    }
+    Ok(())
 }
 
 pub struct MpvPlayer {
