@@ -49,7 +49,7 @@ There is one theme. It does not follow the Windows light or dark setting.
 | Length under a name | 13 / 20 | 400 |
 | Side panel title | 15 / 20 | 600 |
 | Empty title, error title, speed message | 18 / 28 | 600 |
-| Subtitles, at a video height of 720 | 28 / 36 | 400 |
+| Subtitles, at a video height of 720 | 28 / 36 | 600 |
 | Song name, full window | 64 / 77 | 600 |
 | Song name, pop-up | 28 / 36 | 600 |
 
@@ -64,15 +64,15 @@ The files are in `design/icons/`: 24 x 24 grid, 1.75 stroke, round ends, one col
 
 `play` `pause` `next` `volume` `mute` `playlist` `popup` `more` `fullscreen` `window` `close` `chevron-right` `back` `down` `up` `plus` `minimize` `maximize` `restore`
 
-Every icon button is 44 x 44 with a 22 radius, has a tooltip and has a name for screen readers.
+Every icon button is 36 x 36 with an 18 radius (44 and 22 in the side panel), has a tooltip and has a name for screen readers.
 
 ## 6. Main window controls
 
 Pictures `01`, `02`, `03`.
 
-**The line.** 16 from the left, right edge 16 from the right. 4 high, radius 2, centre 72 above the bottom. Knob: circle, 12 across. The clickable area is 24 high. Click or drag anywhere on it to jump.
+**The line.** 16 from the left, right edge 16 from the right. 4 high, radius 2, centre 52 above the bottom. Knob: circle, 12 across. The clickable area is 24 high. Click or drag anywhere on it to jump.
 
-**The buttons.** One row, 44 high, 12 above the bottom, 16 from the sides.
+**The buttons.** One row, 36 high, 4 above the bottom, 16 from the sides.
 
 - **Left,** 8 apart: `play`/`pause`, `next`, `volume`, each on its own `shape` circle. Then the time, `12:04 / 47:30`, on a `shape` with 18 padding left and right and radius 22. From one hour, write `1:02:04`.
 - **Right,** one `shape` with 6 padding left and right and radius 22, no space between: `playlist`, `popup`, `more`, `fullscreen`.
@@ -95,7 +95,7 @@ Pictures `01`, `02`, `03`.
 
 Pictures `04`, `05`.
 
-312 wide, 16 from the right, bottom edge 92 above the bottom. `panel`, radius 12, padding 8. Rows are 44 high with 12 padding left and right, radius 8.
+312 wide, 16 from the right, bottom edge 72 above the bottom. `panel`, radius 12, padding 8. Rows are 44 high with 12 padding left and right, radius 8.
 
 - **First page:** name on the left, current value in `text-2` and `chevron-right` on the right. Order: Speed, Audio language, Video light, Picture, Subtitles, Shuffle, Repeat, Play next.
 - **Choices page:** clicking a row replaces the page. The first row is `back` and the name. Choices start 42 from the left, with the selected one in `accent`. Choosing one applies it and returns to the first page.
@@ -106,7 +106,7 @@ Pictures `04`, `05`.
 
 ### Hover: small view
 
-Picture `06`. Resting the pointer on `playlist` for 150 ms shows it. 296 wide, 16 from the right, bottom edge 92 above the bottom, `panel`, radius 12, padding 8. It shows up to 5 names around the playing one: number, 12 space, name, in rows of 44. No images. It closes 250 ms after the pointer leaves both the button and the view. Clicking a name plays it.
+Picture `06`. Resting the pointer on `playlist` for 150 ms shows it. 296 wide, 16 from the right, bottom edge 72 above the bottom, `panel`, radius 12, padding 8. It shows up to 5 names around the playing one: number, 12 space, name, in rows of 44. No images. It closes 250 ms after the pointer leaves both the button and the view. Clicking a name plays it.
 
 ### Click: side panel
 
@@ -140,15 +140,15 @@ Pictures `12` to `15`, `17`.
 - **Look:** only the video, corner to corner. No frame, title, radius or shadow. It opens clean.
 - **Opening:** `popup` in the main controls opens it in "On top while playing", with the side panel and menu closed. First time: 480 wide in the video's shape, 40 from the right and bottom of the work area. Later: its last place and size. At least 320 wide.
 - **Pointer over it:** the controls fade in as in section 7. They go when the pointer leaves, or after 2.5 seconds without movement.
-- **Controls:** the line, 12 from the sides, centre 66 above the bottom. Below it, 8 above the bottom and 12 from the sides: `play`/`pause` on the left; on the right one `shape` with the `popup` button and the current choice in `accent`, then `window`, then `close`. Under 400 wide, hide the written choice and keep it in the tooltip.
+- **Controls:** the line, 12 from the sides, centre 52 above the bottom. Below it, 4 above the bottom and 12 from the sides: `play`/`pause` on the left; on the right one `shape` with the `popup` button and the current choice in `accent`, then `window`, then `close`. Under 400 wide, hide the written choice and keep it in the tooltip.
 - **One button, three choices:** each click on `popup` moves to the next: On top while playing, Always on top, Never on top, then the first again.
 - `window` returns to the main window at the same second. `close` closes the player.
 - Drag anywhere on the video to move it. Drag an edge (12 units deep) or corner (a 32-unit square) to resize it, the same as the normal window; it keeps the video's shape.
 
 ## 11. Messages, subtitles, music, empty and error
 
-- **Message,** picture `20`: when a key or the wheel changes speed, volume or time, show the new value alone at the top centre, 24 from the top: `shape`, 40 high, radius 20, 18 padding. Example: `2.0×`, `120%`, `12:09`. It fades after 900 ms. While `Alt` is held, it stays until release. The controls do not appear.
-- **Subtitles,** pictures `18`, `19`: centred, bottom of the text 32 above the bottom of the video. When the controls show, move to 92. Background `shape`, padding 2 and 10, radius 4. They hide under an open menu only if they would touch it. The Style page (menu, Subtitles, last row) sets size 50 to 200%, height 0 (bottom) to 100 (top), and color and opacity for the text and its background; the picture changes while dragging. Under 30% background opacity the text gets a thin outline.
+- **Message,** picture `20`: when a key or the wheel changes speed, volume or time, show the new value alone in the centre, just above the line: `shape`, 40 high, radius 20, 18 padding. Example: `2.0×`, `120%`, `12:09`. It fades after 900 ms. While `Alt` is held, it stays until release. The controls do not appear.
+- **Subtitles,** pictures `18`, `19`: centred, bottom of the text 32 above the bottom of the video. When the controls show, move to 72. Background `shape`, padding 2 and 10, radius 4. They hide under an open menu only if they would touch it. The Style page (menu, Subtitles, last row) sets size 50 to 300%, height 0 (bottom) to 100 (top), and color and opacity for the text and its background; the picture changes while dragging. Any change also replaces the colors, sizes and places written inside the subtitle file. Both opacity sliders cover 0 to 100%. A thin outline fades as the background becomes more opaque. The Aa sample previews both colors over gray.
 - **Music,** pictures `16`, `17`: background `music`, song name 32 from the left and 112 above the bottom, in the full window. In the pop-up it is 16 from the left and 12 from the top. The controls behave as with video.
 - **Empty playlist,** picture `11`: "Nothing here yet", a filled Add folder button (`text-1` with `#111111` text), an outlined Select files button (1-unit `#6B6B6B`), then "Or drop them here". Buttons are 44 high, radius 22.
 - **Error,** picture `21`: on `black`, centred: "This file cannot be played" or "This file is no longer there", with the file name in `text-2` below. No technical text and no window to close. The playlist and Next still work.
