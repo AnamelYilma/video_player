@@ -1,12 +1,15 @@
 use crate::d2d::{D2DContext, HAlign, PanelSurface, hex_color, rect_f};
 use crate::icons::draw_icon;
-use crate::ui_state::{ControlId, HitRect, HitZone, MainLayout, MorePage, PanelHit, PopupLayout};
+use crate::ui_state::{
+    ControlId, HitRect, HitZone, MainLayout, MorePage, PanelHit, PopupLayout, style_track,
+    volume_bar,
+};
 use contracts::{
     ErrorKind, IconId, Language, MediaKind, Playlist, PopupOnTop, Settings, TrackInfo, colors,
     metrics,
 };
 use std::path::Path;
-use text::{Strings, on_off_label, popup_mode_label, repeat_label};
+use text::{Strings, on_off_label, picture_label, popup_mode_label, repeat_label};
 use util::{format_lang_label, format_light, format_speed, format_time, snap_px};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2 as D2D_POINT_2F};
 use windows::Win32::Graphics::Direct2D::{
@@ -34,6 +37,12 @@ pub struct RenderState<'a> {
     pub controls_visible: bool,
     pub controls_alpha: f32,
     pub hover_control: Option<ControlId>,
+    /// The control the pointer left, and how far the hover fade has come (0..=1).
+    pub hover_from: Option<ControlId>,
+    pub hover_t: f32,
+    pub volume_open: bool,
+    /// Position drawn on the line. It glides to `time_secs` after a jump.
+    pub bar_secs: f64,
     pub focused_control: Option<ControlId>,
     pub more_open: bool,
     pub more_page: MorePage,
@@ -44,6 +53,8 @@ pub struct RenderState<'a> {
     pub toast_alpha: f32,
     pub error: Option<(ErrorKind, &'a str)>,
     pub empty_state: bool,
+    pub cover_alpha: f32,
+    pub picture_mode: usize,
     pub audio_tracks: &'a [TrackInfo],
     pub sub_tracks: &'a [TrackInfo],
     pub hover_playlist: Option<&'a Playlist>,
@@ -285,8 +296,15 @@ fn draw_window_buttons(
     .enumerate()
     {
         let r = HitRect::new(x + pad + btn * i as f32, y, btn, btn);
-        if st.hover_control == Some(id) {
-            fill_rounded(rt, brush, r, radius, colors::WHITE, colors::HOVER_ALPHA * a);
+        if st.hover_level(id) > 0.0 {
+            fill_rounded(
+                rt,
+                brush,
+                r,
+                radius,
+                colors::WHITE,
+                colors::HOVER_ALPHA * a * st.hover_level(id),
+            );
         }
         unsafe {
             brush.SetColor(&hex_color(colors::WHITE, a));
@@ -325,7 +343,18 @@ pub fn render_overlay(
     let font_15 = d2d.text_format(st.lang, 15.0 * s, false, HAlign::Left);
     let font_15_c = d2d.text_format(st.lang, 15.0 * s, false, HAlign::Center);
     let font_15_r = d2d.text_format(st.lang, 15.0 * s, false, HAlign::Right);
+    let font_13_c = d2d.text_format(st.lang, 13.0 * s, false, HAlign::Center);
     let font_18_sb = d2d.text_format(st.lang, 18.0 * s, true, HAlign::Center);
+
+    if st.cover_alpha > 0.0 {
+        fill_rect(
+            rt,
+            brush,
+            HitRect::new(0.0, 0.0, w, h),
+            colors::BLACK,
+            st.cover_alpha,
+        );
+    }
 
     if st.is_music && !st.empty_state && st.error.is_none() {
         fill_rect(
@@ -533,7 +562,7 @@ pub fn render_overlay(
     }
 
     let progress = if st.duration_secs > 0.0 {
-        st.time_secs / st.duration_secs
+        st.bar_secs / st.duration_secs
     } else {
         0.0
     };
@@ -570,14 +599,14 @@ pub fn render_overlay(
             colors::BLACK,
             colors::SHAPE_ALPHA * a,
         );
-        if st.hover_control == Some(ControlId::PlayPause) {
+        if st.hover_level(ControlId::PlayPause) > 0.0 {
             fill_rounded(
                 rt,
                 brush,
                 layout.play_btn,
                 22.0 * s,
                 colors::WHITE,
-                colors::HOVER_ALPHA * a,
+                colors::HOVER_ALPHA * a * st.hover_level(ControlId::PlayPause),
             );
         }
         unsafe {
@@ -613,14 +642,14 @@ pub fn render_overlay(
             colors::BLACK,
             colors::SHAPE_ALPHA * a,
         );
-        if st.hover_control == Some(ControlId::Popup) {
+        if st.hover_level(ControlId::Popup) > 0.0 {
             fill_rounded(
                 rt,
                 brush,
                 layout.popup_btn,
                 22.0 * s,
                 colors::WHITE,
-                colors::HOVER_ALPHA * a,
+                colors::HOVER_ALPHA * a * st.hover_level(ControlId::Popup),
             );
         }
         unsafe {
@@ -666,14 +695,14 @@ pub fn render_overlay(
             (layout.window_btn, ControlId::PopupWindow, IconId::Window),
             (layout.close_btn, ControlId::PopupClose, IconId::Close),
         ] {
-            if st.hover_control == Some(id) {
+            if st.hover_level(id) > 0.0 {
                 fill_rounded(
                     rt,
                     brush,
                     r,
                     22.0 * s,
                     colors::WHITE,
-                    colors::HOVER_ALPHA * a,
+                    colors::HOVER_ALPHA * a * st.hover_level(id),
                 );
             }
             unsafe {
@@ -757,14 +786,14 @@ pub fn render_overlay(
             colors::BLACK,
             colors::SHAPE_ALPHA * a,
         );
-        if st.hover_control == Some(id) {
+        if st.hover_level(id) > 0.0 {
             fill_rounded(
                 rt,
                 brush,
                 r,
                 22.0 * s,
                 colors::WHITE,
-                colors::HOVER_ALPHA * a,
+                colors::HOVER_ALPHA * a * st.hover_level(id),
             );
         }
         unsafe {
@@ -794,14 +823,14 @@ pub fn render_overlay(
             colors::BLACK,
             colors::SHAPE_ALPHA * a,
         );
-        if st.hover_control == Some(ControlId::Next) {
+        if st.hover_level(ControlId::Next) > 0.0 {
             fill_rounded(
                 rt,
                 brush,
                 nr,
                 22.0 * s,
                 colors::WHITE,
-                colors::HOVER_ALPHA * a,
+                colors::HOVER_ALPHA * a * st.hover_level(ControlId::Next),
             );
         }
         unsafe {
@@ -879,14 +908,14 @@ pub fn render_overlay(
                 colors::WHITE,
                 colors::PRESS_ALPHA * a,
             );
-        } else if st.hover_control == Some(id) {
+        } else if st.hover_level(id) > 0.0 {
             fill_rounded(
                 rt,
                 brush,
                 r,
                 22.0 * s,
                 colors::WHITE,
-                colors::HOVER_ALPHA * a,
+                colors::HOVER_ALPHA * a * st.hover_level(id),
             );
         }
         unsafe {
@@ -906,6 +935,42 @@ pub fn render_overlay(
             draw_focus_ring(rt, brush, r, 22.0 * s, s);
         }
         hits.push(HitZone { rect: r, id });
+    }
+
+    if st.volume_open && !st.more_open {
+        let (panel, track) = volume_bar(layout.vol_btn, s);
+        fill_rounded(rt, brush, panel, 22.0 * s, colors::PANEL, a);
+        if let Some(ref tf) = font_13_c {
+            let text = st.settings.volume.to_string();
+            let r = rect_f(panel.x, panel.y + 8.0 * s, panel.w, 24.0 * s);
+            d2d.draw_text(rt, brush, &text, tf, r, hex_color(colors::TEXT_1, a), true);
+        }
+        let level = if st.settings.muted {
+            0
+        } else {
+            st.settings.volume
+        };
+        let fill = track.h * level as f32 / metrics::VOLUME_MAX as f32;
+        let knob_y = track.y + track.h - fill;
+        fill_rounded(rt, brush, track, 2.0 * s, colors::TRACK, a);
+        let filled = HitRect::new(track.x, knob_y, track.w, fill.max(0.1));
+        fill_rounded(rt, brush, filled, 2.0 * s, colors::ACCENT, a);
+        // Mark at 100%, the normal volume.
+        let mark = HitRect::new(track.x - 4.0 * s, track.y + track.h * 0.5, 12.0 * s, s);
+        fill_rect(rt, brush, mark, colors::TRACK, a);
+        fill_knob(
+            rt,
+            brush,
+            track.x + track.w * 0.5,
+            knob_y,
+            6.0 * s,
+            colors::ACCENT,
+            a,
+        );
+        hits.push(HitZone {
+            rect: panel,
+            id: ControlId::VolumeBar,
+        });
     }
 
     // Hover playlist small view (DESIGN.md §9, picture 06)
@@ -1011,6 +1076,149 @@ pub fn render_overlay(
     (0.0, None)
 }
 
+impl RenderState<'_> {
+    /// How strongly a control is lit by the pointer, 0..=1.
+    fn hover_level(&self, id: ControlId) -> f32 {
+        if self.hover_control == Some(id) {
+            self.hover_t
+        } else if self.hover_from == Some(id) {
+            1.0 - self.hover_t
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Rows of the subtitle style page: size, height, text color and opacity, background color and opacity.
+const STYLE_ROWS: usize = 6;
+
+/// (value, lowest, highest) of a slider row, or None for a color row.
+pub fn style_value(st: &Settings, row: usize) -> Option<(i32, i32, i32)> {
+    match row {
+        0 => Some((st.sub_size, metrics::SUB_SIZE_MIN, metrics::SUB_SIZE_MAX)),
+        1 => Some((st.sub_position, 0, 100)),
+        3 => Some((st.sub_opacity, metrics::SUB_OPACITY_MIN, 100)),
+        5 => Some((st.sub_back_opacity, 0, 100)),
+        _ => None,
+    }
+}
+
+fn fill_knob(
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    x: f32,
+    y: f32,
+    r: f32,
+    color: u32,
+    alpha: f32,
+) {
+    unsafe {
+        brush.SetColor(&hex_color(color, alpha));
+        rt.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x, y },
+                radiusX: r,
+                radiusY: r,
+            },
+            brush,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_style_row(
+    d2d: &D2DContext,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    st: &RenderState<'_>,
+    row: usize,
+    r: HitRect,
+    hit: HitRect,
+    font: Option<&IDWriteTextFormat>,
+    font_right: Option<&IDWriteTextFormat>,
+    hits: &mut Vec<HitZone<ControlId>>,
+) {
+    let s = st.scale;
+    let label = [
+        st.s.sub_size,
+        st.s.sub_height,
+        st.s.sub_text,
+        st.s.sub_text_opacity,
+        st.s.sub_back,
+        st.s.sub_back_opacity,
+    ][row];
+    if let Some(tf) = font {
+        let text_r = rect_f(r.x + 12.0 * s, r.y, 108.0 * s, r.h);
+        d2d.draw_text(
+            rt,
+            brush,
+            label,
+            tf,
+            text_r,
+            hex_color(colors::TEXT_1, 1.0),
+            false,
+        );
+    }
+    let track = style_track(r, s);
+    let mid = r.y + r.h * 0.5;
+    if let Some((value, min, max)) = style_value(st.settings, row) {
+        let fill = track.w * (value - min) as f32 / (max - min) as f32;
+        fill_rounded(rt, brush, track, 2.0 * s, colors::TRACK, 1.0);
+        let filled = HitRect::new(track.x, track.y, fill.max(0.1), track.h);
+        fill_rounded(rt, brush, filled, 2.0 * s, colors::ACCENT, 1.0);
+        fill_knob(rt, brush, track.x + fill, mid, 6.0 * s, colors::ACCENT, 1.0);
+        if let Some(tf) = font_right {
+            let text_r = rect_f(r.x + r.w - 52.0 * s, r.y, 44.0 * s, r.h);
+            let text = format!("{value}%");
+            d2d.draw_text(
+                rt,
+                brush,
+                &text,
+                tf,
+                text_r,
+                hex_color(colors::TEXT_2, 1.0),
+                true,
+            );
+        }
+        hits.push(HitZone {
+            rect: hit,
+            id: ControlId::StyleSlider(row),
+        });
+        return;
+    }
+    let chosen = if row == 2 {
+        st.settings.sub_color
+    } else {
+        st.settings.sub_back_color
+    };
+    let step = (r.x + r.w - 6.0 * s - track.x) / contracts::SUB_COLORS.len() as f32;
+    for (i, color) in contracts::SUB_COLORS.into_iter().enumerate() {
+        let x = track.x + step * (i as f32 + 0.5);
+        let ring = if chosen == i as i32 {
+            colors::ACCENT
+        } else {
+            colors::DIVIDER
+        };
+        fill_knob(
+            rt,
+            brush,
+            x,
+            mid,
+            if chosen == i as i32 { 11.0 } else { 9.0 } * s,
+            ring,
+            1.0,
+        );
+        fill_knob(rt, brush, x, mid, 8.0 * s, color, 1.0);
+        let cell = HitRect::new(track.x + step * i as f32, r.y, step, r.h);
+        if let Some(rect) = intersect_rect(cell, hit) {
+            hits.push(HitZone {
+                rect,
+                id: ControlId::StyleColor(row, i),
+            });
+        }
+    }
+}
+
 fn more_root_rows(st: &RenderState<'_>) -> Vec<(&'static str, String)> {
     let audio_val = st
         .audio_tracks
@@ -1028,6 +1236,10 @@ fn more_root_rows(st: &RenderState<'_>) -> Vec<(&'static str, String)> {
         (st.s.speed, format_speed(st.settings.speed)),
         (st.s.audio_language, audio_val),
         (st.s.video_light, format_light(st.settings.video_light)),
+        (
+            st.s.picture,
+            picture_label(st.s, st.picture_mode).to_string(),
+        ),
         (st.s.subtitles, sub_val),
         (
             st.s.shuffle,
@@ -1047,6 +1259,7 @@ fn more_root_rows(st: &RenderState<'_>) -> Vec<(&'static str, String)> {
 fn more_page_choices(st: &RenderState<'_>) -> (&'static str, Vec<(String, bool)>) {
     match st.more_page {
         MorePage::Root => ("", vec![]),
+        MorePage::SubStyle => (st.s.sub_style, vec![]),
         MorePage::Speed => {
             let mut v = Vec::new();
             let mut sp = metrics::SPEED_MIN;
@@ -1070,11 +1283,17 @@ fn more_page_choices(st: &RenderState<'_>) -> (&'static str, Vec<(String, bool)>
             (st.s.audio_language, v)
         }
         MorePage::VideoLight => {
-            let v = (100..=200)
-                .step_by(20)
+            let v = (metrics::LIGHT_MIN..=metrics::LIGHT_MAX)
+                .step_by(metrics::LIGHT_MENU_STEP as usize)
                 .map(|l| (format_light(l), st.settings.video_light == l))
                 .collect();
             (st.s.video_light, v)
+        }
+        MorePage::Picture => {
+            let v = (0..contracts::PICTURE_MODES.len())
+                .map(|i| (picture_label(st.s, i).to_string(), st.picture_mode == i))
+                .collect();
+            (st.s.picture, v)
         }
         MorePage::Subtitles => {
             let any_sel = st.sub_tracks.iter().any(|t| t.selected);
@@ -1086,6 +1305,7 @@ fn more_page_choices(st: &RenderState<'_>) -> (&'static str, Vec<(String, bool)>
                 ));
             }
             v.push((st.s.add_file.to_string(), false));
+            v.push((st.s.sub_style.to_string(), false));
             (st.s.subtitles, v)
         }
         MorePage::Shuffle => (
@@ -1143,10 +1363,15 @@ fn render_more_menu(
     let max_h = (h - metrics::MORE_MENU_BOTTOM * s - 16.0 * s).max(row_h + pad * 2.0);
 
     let (row_count, header_title, choices) = if st.more_page == MorePage::Root {
-        (7usize, "", vec![])
+        (more_root_rows(st).len(), "", vec![])
     } else {
         let (title, ch) = more_page_choices(st);
-        (ch.len() + 1, title, ch)
+        let rows = if st.more_page == MorePage::SubStyle {
+            STYLE_ROWS
+        } else {
+            ch.len()
+        };
+        (rows + 1, title, ch)
     };
 
     let content_h = pad * 2.0 + row_count as f32 * row_h;
@@ -1293,6 +1518,18 @@ fn render_more_menu(
                 rect: hit_r,
                 id: ControlId::MoreBack,
             });
+        }
+
+        for idx in 0..if st.more_page == MorePage::SubStyle {
+            STYLE_ROWS
+        } else {
+            0
+        } {
+            let y = my + pad + (idx + 1) as f32 * row_h - scroll;
+            let rr = HitRect::new(mx + pad, y, mw - pad * 2.0, row_h);
+            if let Some(hit_r) = intersect_rect(rr, clip_r) {
+                draw_style_row(d2d, rt, brush, st, idx, rr, hit_r, font_15, font_15_r, hits);
+            }
         }
 
         for (idx, (label, selected)) in choices.iter().enumerate() {
