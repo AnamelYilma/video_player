@@ -577,6 +577,16 @@ mod tests {
         save_settings_to(&path, &settings).expect("save settings");
         assert_eq!(load_settings_from(&path), settings);
 
+        for (text, background) in [(0, 65), (5, 0), (100, 100)] {
+            let style = Settings {
+                sub_opacity: text,
+                sub_back_opacity: background,
+                ..Settings::default()
+            };
+            save_settings_to(&path, &style).unwrap();
+            assert_eq!(load_settings_from(&path), style);
+        }
+
         fs::write(&path, b"{corrupt json").unwrap();
         assert_eq!(load_settings_from(&path), Settings::default());
 
