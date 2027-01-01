@@ -55,7 +55,9 @@ Sun Player aims for all three at once:
 - Remembers your preferred audio language and switches to it for the next file.
 - `A` cycles audio tracks without stopping playback.
 - `S` cycles subtitles, including *Off*. Add a subtitle file from the menu.
-- Styled subtitles (ASS/SSA) keep their own style.
+- Subtitle style: size, height, and color and opacity for the text and its background.
+- Hover over the volume button for a volume bar.
+- Styled subtitles (ASS/SSA) keep their own style until you change a style setting.
 
 ### Brightness for dark films
 - `9` brightens the video, `0` lowers it, `B` cycles through the steps.
@@ -64,7 +66,7 @@ Sun Player aims for all three at once:
 ### Interface and language
 - No title bar. Minimise, maximise and close appear with the controls; drag the top strip to move the window.
 - Full screen with `F` or double-click.
-- Keyboard-only use: `Tab` moves between controls, `Enter` presses them, `Esc` closes the open menu first.
+- Keyboard-only use: `Tab` moves between controls, `Enter` presses them, `Esc` closes the open menu first, and closes the player when nothing is open.
 - English and Amharic. Follows the Windows display language. You can force one in `settings.json` (`language_override`).
 
 ### Storage
@@ -84,14 +86,15 @@ Sun Player aims for all three at once:
 | `M` | Mute / unmute |
 | `A` | Next audio language |
 | `S` | Next subtitle track |
-| `9` / `0` | Brighter / darker video (100–200%) |
+| `9` / `0` | Brighter / darker video (20–200%) |
 | `B` | Cycle video brightness |
+| `R` | Picture shape: fit, fill screen, stretch, 16:9, 4:3, 21:9 |
 | `N` | Next item in the playlist |
 | `P` | Pop-up view on / off |
 | `L` | Playlist panel on / off |
 | `F` or double-click | Full screen on / off |
 | `Tab` / `Enter` | Move between controls / press the focused control |
-| `Esc` | Close the menu or panel, then leave full screen |
+| `Esc` | Close the menu or panel, then leave full screen, then close the player |
 | `Ctrl+O` | Select files |
 | `Ctrl+Shift+O` | Add a folder |
 
