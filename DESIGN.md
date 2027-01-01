@@ -56,7 +56,7 @@ There is one theme. It does not follow the Windows light or dark setting.
 - **Fonts:** Segoe UI Variable Text, then Segoe UI. Amharic: Ebrima (it has regular and bold only, so 600 uses bold). Korean: Malgun Gothic. All come with Windows, so the app ships no font.
 - Times and counts use equal-width digits, so they do not jump.
 - Text is one line. A name that is too long ends with "…", and its full name shows in a tooltip.
-- Subtitles scale with the video height: 3.9% of it, never under 14 units. Subtitles that carry their own style keep it.
+- Subtitles scale with the video height: 3.9% of it, never under 14 units. Subtitles that carry their own style keep it until the user changes a style setting.
 
 ## 5. Icons
 
@@ -79,7 +79,7 @@ Pictures `01`, `02`, `03`.
 
 **Window buttons.** There is no Windows title bar. `minimize`, `maximize`/`restore` and `close` sit at the top right, 16 from the right and 12 from the top, in one `shape` like the group below, with icons at 18. They show and hide with the controls, always show on the empty and error screens, and are not drawn in full screen. The top 56 of the window drags it; double-click there maximises.
 
-**Volume.** Clicking the button mutes and unmutes, and the icon changes to `mute`. The wheel over the video and Up and Down change it, up to 200%, and show the message in section 11.
+**Volume.** Hovering the button opens a vertical bar above it, 176 high, on `panel`: the number, then a track from 0 to 200 with a mark at 100. Click or drag it. Clicking the button mutes and unmutes, and the icon changes to `mute`. The wheel over the video and Up and Down change it, up to 200%, and show the message in section 11.
 
 **Narrow windows.** The window is at least 360 x 240. Under 640 wide, hide `next`, and the side panel takes the whole window. When the time does not fit, hide it. If the menu is taller than the window, it scrolls.
 
@@ -89,7 +89,7 @@ Pictures `01`, `02`, `03`.
 - They stay while the menu, the hover view or the line is in use. With the side panel open, the panel stays and only the controls hide.
 - Fade in and out: 200 ms, linear, opacity only. Nothing slides. If Windows animations are off, show and hide at once.
 - While hidden, the controls are not drawn at all.
-- Tab shows the controls and moves between them in reading order. The focused control has a 2-unit white outline inside its edge. Esc closes the open menu or panel, then leaves full screen.
+- Tab shows the controls and moves between them in reading order. The focused control has a 2-unit white outline inside its edge. Esc closes the open menu or panel, then leaves full screen, then closes the player.
 
 ## 8. More menu
 
@@ -97,9 +97,9 @@ Pictures `04`, `05`.
 
 312 wide, 16 from the right, bottom edge 92 above the bottom. `panel`, radius 12, padding 8. Rows are 44 high with 12 padding left and right, radius 8.
 
-- **First page:** name on the left, current value in `text-2` and `chevron-right` on the right. Order: Speed, Audio language, Video light, Subtitles, Shuffle, Repeat, Play next.
+- **First page:** name on the left, current value in `text-2` and `chevron-right` on the right. Order: Speed, Audio language, Video light, Picture, Subtitles, Shuffle, Repeat, Play next.
 - **Choices page:** clicking a row replaces the page. The first row is `back` and the name. Choices start 42 from the left, with the selected one in `accent`. Choosing one applies it and returns to the first page.
-- **Choices:** Speed 0.5 to 8.0 in steps of 0.5. Video light 100% to 200% in steps of 20; 100% is the reset. Audio language: the tracks in the file. Subtitles: Off, the tracks, Add a file. Shuffle: Off, On. Repeat: Off, One, All. Play next: On, Off.
+- **Choices:** Speed 0.5 to 8.0 in steps of 0.5. Video light 20% to 200% in steps of 20 (keys `9` and `0`: 10); 100% is the film as it is. It works like a lamp: black stays black and bright parts do not burn out. Picture: Fit, Fill screen, Stretch, 16:9, 4:3, 21:9; each start is Fit. Audio language: the tracks in the file. Subtitles: Off, the tracks, Add a file. Shuffle: Off, On. Repeat: Off, One, All. Play next: On, Off.
 - Clicking outside, or `more` again, closes it.
 
 ## 9. Playlist
@@ -148,11 +148,11 @@ Pictures `12` to `15`, `17`.
 ## 11. Messages, subtitles, music, empty and error
 
 - **Message,** picture `20`: when a key or the wheel changes speed, volume or time, show the new value alone at the top centre, 24 from the top: `shape`, 40 high, radius 20, 18 padding. Example: `2.0×`, `120%`, `12:09`. It fades after 900 ms. While `Alt` is held, it stays until release. The controls do not appear.
-- **Subtitles,** pictures `18`, `19`: centred, bottom of the text 32 above the bottom of the video. When the controls show, move to 92. Background `shape`, padding 2 and 10, radius 4. They hide under an open menu only if they would touch it.
+- **Subtitles,** pictures `18`, `19`: centred, bottom of the text 32 above the bottom of the video. When the controls show, move to 92. Background `shape`, padding 2 and 10, radius 4. They hide under an open menu only if they would touch it. The Style page (menu, Subtitles, last row) sets size 50 to 200%, height 0 (bottom) to 100 (top), and color and opacity for the text and its background; the picture changes while dragging. Under 30% background opacity the text gets a thin outline.
 - **Music,** pictures `16`, `17`: background `music`, song name 32 from the left and 112 above the bottom, in the full window. In the pop-up it is 16 from the left and 12 from the top. The controls behave as with video.
 - **Empty playlist,** picture `11`: "Nothing here yet", a filled Add folder button (`text-1` with `#111111` text), an outlined Select files button (1-unit `#6B6B6B`), then "Or drop them here". Buttons are 44 high, radius 22.
 - **Error,** picture `21`: on `black`, centred: "This file cannot be played" or "This file is no longer there", with the file name in `text-2` below. No technical text and no window to close. The playlist and Next still work.
-- **Opening a file:** nothing is shown for the first second. After that, only the controls with the time at `0:00`.
+- **Opening a file:** the window stays black, with no text and no loading sign. The first picture fades in over 220 ms.
 
 ## 12. Keys that the design depends on
 
@@ -167,6 +167,10 @@ Pictures `12` to `15`, `17`.
 | Speed | ፍጥነት |
 | Audio language | የድምፅ ቋንቋ |
 | Video light | የቪዲዮ ብርሃን |
+| Picture | የምስል ቅርጽ |
+| Fit | ሙሉው ይታይ |
+| Fill screen | ማያውን ሙላ |
+| Stretch | ወጥር |
 | Subtitles | የግርጌ ጽሑፍ |
 | Shuffle | አደባልቅ |
 | Repeat | ድገም |
@@ -194,4 +198,4 @@ The owner has not yet checked the Amharic words.
 
 ## 14. Details the owner has not seen or decided
 
-These were filled in so the design is complete. They can change without changing the design: the message, error and pop-up music states; volume by click and wheel only, with no slider; Auto on by default; `close` in the pop-up closing the player; narrow-window rules; image size and the 10% frame; holding `Alt` with other keys.
+These were filled in so the design is complete. They can change without changing the design: the message, error and pop-up music states; Auto on by default; `close` in the pop-up closing the player; narrow-window rules; image size and the 10% frame; holding `Alt` with other keys.
