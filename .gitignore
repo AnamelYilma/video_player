@@ -22,3 +22,7 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Private notes for AI tools, kept on this PC only
+/Agents.md
+/STEP-*.md
