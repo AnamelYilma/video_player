@@ -74,7 +74,13 @@ pub mod metrics {
     pub const HOVER_OPEN_MS: u64 = 150;
     pub const HOVER_CLOSE_MS: u64 = 250;
     pub const TOAST_MS: u64 = 900;
-    pub const OPENING_GRACE_MS: u64 = 1000;
+    pub const OPEN_FADE_MS: u64 = 220;
+
+    pub const HOVER_FADE_MS: u64 = 120;
+    pub const VOLUME_BAR_H: f32 = 176.0;
+    pub const SUB_SIZE_MIN: i32 = 50;
+    pub const SUB_SIZE_MAX: i32 = 200;
+    pub const SUB_OPACITY_MIN: i32 = 10;
 
     pub const SPEED_MIN: f64 = 0.5;
     pub const SPEED_MAX: f64 = 8.0;
@@ -82,9 +88,10 @@ pub mod metrics {
     pub const VOLUME_MIN: i32 = 0;
     pub const VOLUME_MAX: i32 = 200;
     pub const VOLUME_STEP: i32 = 5;
-    pub const LIGHT_MIN: i32 = 100;
+    pub const LIGHT_MIN: i32 = 20;
     pub const LIGHT_MAX: i32 = 200;
-    pub const LIGHT_STEP: i32 = 20;
+    pub const LIGHT_STEP: i32 = 10;
+    pub const LIGHT_MENU_STEP: i32 = 20;
     pub const SEEK_STEP_SECS: f64 = 5.0;
 }
 
@@ -169,6 +176,22 @@ pub struct WindowRect {
     pub height: i32,
 }
 
+/// Picture shapes: (keep the shape, crop 0..=1, forced shape or "-1" for the file's own).
+/// Fit, fill (crops), stretch, then fixed shapes for files that were saved with a wrong one.
+pub const PICTURE_MODES: [(bool, f64, &str); 6] = [
+    (true, 0.0, "-1"),
+    (true, 1.0, "-1"),
+    (false, 0.0, "-1"),
+    (true, 0.0, "16:9"),
+    (true, 0.0, "4:3"),
+    (true, 0.0, "21:9"),
+];
+
+/// Colors offered for subtitle text and its background. Settings hold the index.
+pub const SUB_COLORS: [u32; 7] = [
+    0xFFFFFF, 0xFFE14D, 0x8CF08C, 0x7FD4FF, 0xFF8A8A, 0x808080, 0x000000,
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub volume: i32,
@@ -185,6 +208,14 @@ pub struct Settings {
     pub main_rect: Option<WindowRect>,
     pub main_maximized: bool,
     pub language_override: Option<Language>,
+    /// Percent of the normal size.
+    pub sub_size: i32,
+    /// 0 is the bottom of the picture, 100 the top.
+    pub sub_position: i32,
+    pub sub_color: i32,
+    pub sub_opacity: i32,
+    pub sub_back_color: i32,
+    pub sub_back_opacity: i32,
 }
 
 impl Default for Settings {
@@ -200,6 +231,12 @@ impl Default for Settings {
             shuffle: false,
             repeat: RepeatMode::Off,
             play_next: true,
+            sub_size: 100,
+            sub_position: 0,
+            sub_color: 0,
+            sub_opacity: 100,
+            sub_back_color: 6,
+            sub_back_opacity: 60,
             popup_rect: None,
             main_rect: None,
             main_maximized: false,
