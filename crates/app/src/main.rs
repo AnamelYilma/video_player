@@ -3333,6 +3333,9 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     mpv::preload();
+    if std::env::args_os().len() > 1 {
+        mpv::preload_audio();
+    }
     // No loading cursor: a new thread starts with the hourglass, and Windows shows its own start
     // cursor until the app has waited for a message once.
     set_cursor_visible(true);
@@ -3521,10 +3524,25 @@ fn main() {
         );
         let _ = UpdateWindow(main_hwnd);
     }
+    // A maximised start has just made the window bigger. mpv copies the size of the video window
+    // when it starts and misses a change during its start, so give it the final size now.
+    let (cw, ch) = get_client_size(main_hwnd);
+    unsafe {
+        let _ = SetWindowPos(
+            video_hwnd,
+            None,
+            0,
+            0,
+            cw,
+            ch,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
 
+    // mpv first: it opens its video output on its own thread while Direct2D starts here.
+    let mpv = MpvPlayer::new(video_hwnd, main_hwnd).ok();
     let d2d = D2DContext::new().expect("init Direct2D");
     let overlay_surf = LayeredSurface::new(&d2d.factory, cw, ch).expect("init layered surface");
-    let mpv = MpvPlayer::new(video_hwnd, main_hwnd).ok();
     let (subs_tx, subs_rx) = mpsc::channel();
     let (thumb_tx, thumb_rx) = mpsc::channel();
     let dpi = unsafe { GetDpiForWindow(main_hwnd) }.max(96);
