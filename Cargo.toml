@@ -19,7 +19,7 @@ util = { path = "crates/util" }
 text = { path = "crates/text" }
 library = { path = "crates/library" }
 windows = { version = "0.101.0", features = [
-    "Foundation_Numerics",
+    "Foundation_Numerics", "Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Win32_System_WinRT",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",
