@@ -1,4 +1,4 @@
-use contracts::metrics;
+use contracts::{MediaKind, metrics};
 use windows::Win32::UI::WindowsAndMessaging::{
     HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
 };
@@ -222,6 +222,7 @@ pub struct PopupLayout {
     pub seek_x2: f32,
     pub play_btn: HitRect,
     pub right_group: HitRect,
+    pub playlist_btn: HitRect,
     pub popup_btn: HitRect,
     pub window_btn: HitRect,
     pub close_btn: HitRect,
@@ -235,22 +236,21 @@ impl PopupLayout {
         let row_y = h - (metrics::CONTROLS_BOTTOM + metrics::BTN_SIZE) * s;
         let seek_y = h - metrics::SEEKBAR_CENTRE_FROM_BOTTOM * s;
         let seek_hit_h = metrics::SEEKBAR_HIT_H * s;
-        let show_label = (w / s) >= metrics::POPUP_HIDE_LABEL_W;
+        let pad = 6.0 * s;
+        let label_w = mode_label_w + 10.0 * s;
+        let fixed_w = side * 2.0 + btn * 5.0 + 8.0 * s + pad * 2.0;
+        let show_label = (w / s) >= metrics::POPUP_HIDE_LABEL_W && fixed_w + label_w <= w;
 
         let play_btn = HitRect::new(side, row_y, btn, btn);
-        let pad = 6.0 * s;
-        let label_extra = if show_label {
-            mode_label_w + 10.0 * s
-        } else {
-            0.0
-        };
+        let label_extra = if show_label { label_w } else { 0.0 };
         let mode_btn_w = btn + label_extra;
-        let group_w = pad * 2.0 + mode_btn_w + btn * 2.0;
+        let group_w = pad * 2.0 + mode_btn_w + btn * 3.0;
         let group_x = (w - side - group_w).max(side + btn + 8.0 * s);
         let right_group = HitRect::new(group_x, row_y, group_w, btn);
-        let popup_btn = HitRect::new(group_x + pad, row_y, mode_btn_w, btn);
-        let window_btn = HitRect::new(group_x + pad + mode_btn_w, row_y, btn, btn);
-        let close_btn = HitRect::new(group_x + pad + mode_btn_w + btn, row_y, btn, btn);
+        let playlist_btn = HitRect::new(group_x + pad, row_y, btn, btn);
+        let popup_btn = HitRect::new(group_x + pad + btn, row_y, mode_btn_w, btn);
+        let window_btn = HitRect::new(popup_btn.x + mode_btn_w, row_y, btn, btn);
+        let close_btn = HitRect::new(window_btn.x + btn, row_y, btn, btn);
 
         Self {
             seek_rect: HitRect::new(
@@ -264,6 +264,7 @@ impl PopupLayout {
             seek_x2: (w - side).max(side + 1.0),
             play_btn,
             right_group,
+            playlist_btn,
             popup_btn,
             window_btn,
             close_btn,
@@ -300,6 +301,21 @@ pub fn resize_edge(x: i32, y: i32, w: i32, h: i32, s: f32, over_control: bool) -
         (_, _, true, _) => HTTOP,
         _ => HTBOTTOM,
     })
+}
+
+/// Height of a playlist row in logical units. The pop-up is too low for rows with images.
+pub fn panel_row_h(kind: MediaKind, compact: bool) -> f32 {
+    if kind == MediaKind::Video && !compact {
+        metrics::PANEL_ITEM_VIDEO_H
+    } else {
+        metrics::PANEL_ITEM_MUSIC_H
+    }
+}
+
+/// How far the list of playlists scrolls in a panel `h` high.
+pub fn picker_max_scroll(count: usize, h: f32, s: f32) -> f32 {
+    let menu_h = (count as f32 * metrics::MENU_ROW_H + 16.0) * s;
+    (menu_h - (h - metrics::PANEL_HEADER_H * s)).max(0.0)
 }
 
 pub fn panel_width_px(win_w_px: i32, s: f32) -> i32 {
@@ -363,6 +379,10 @@ mod tests {
         assert!(p_wide.show_label);
         let p_narrow = PopupLayout::compute(340.0, 192.0, 1.0, 120.0);
         assert!(!p_narrow.show_label);
+        // A long choice is left out instead of pushing `close` outside.
+        let p_long = PopupLayout::compute(400.0, 225.0, 1.0, 200.0);
+        assert!(!p_long.show_label);
+        assert!(p_long.close_btn.x + p_long.close_btn.w <= 400.0);
     }
 
     #[test]
@@ -390,6 +410,14 @@ mod tests {
         // A button near the bottom edge is clickable over its whole height.
         assert_eq!(resize_edge(500, 592, 1000, 600, 1.0, true), None);
         assert_eq!(resize_edge(500, 597, 1000, 600, 1.0, true), Some(HTBOTTOM));
+    }
+
+    #[test]
+    fn popup_playlist_shows_rows_and_reaches_every_playlist() {
+        let row = panel_row_h(MediaKind::Video, true);
+        assert!((230.0 - metrics::PANEL_HEADER_H) / row > 3.0);
+        assert_eq!(picker_max_scroll(2, 230.0, 1.0), 0.0);
+        assert_eq!(picker_max_scroll(5, 230.0, 1.0), 58.0);
     }
 
     #[test]
