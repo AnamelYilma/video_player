@@ -1,8 +1,8 @@
 use crate::d2d::{D2DContext, HAlign, PanelSurface, hex_color, rect_f};
 use crate::icons::draw_icon;
 use crate::ui_state::{
-    ControlId, HitRect, HitZone, MainLayout, MorePage, PanelHit, PopupLayout, style_track,
-    volume_bar,
+    ControlId, HitRect, HitZone, MainLayout, MorePage, PanelHit, PopupLayout, ResumeAskLayout,
+    style_track, volume_bar,
 };
 use contracts::{
     ErrorKind, IconId, Language, MediaKind, Playlist, PopupOnTop, Settings, TrackInfo, colors,
@@ -49,6 +49,9 @@ pub struct RenderState<'a> {
     pub panel_open: bool,
     pub toast_text: Option<&'a str>,
     pub toast_alpha: f32,
+    /// Where the file continued, while the question is on screen.
+    pub resume_ask: Option<f64>,
+    pub resume_ask_alpha: f32,
     pub error: Option<(ErrorKind, &'a str)>,
     pub empty_state: bool,
     pub cover_alpha: f32,
@@ -324,6 +327,100 @@ fn draw_window_buttons(
     }
 }
 
+/// "Continue from 12:19?  OK  Start again", left, above the timeline (DESIGN.md §11).
+fn draw_resume_ask(
+    d2d: &D2DContext,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    (w, h): (f32, f32),
+    st: &RenderState<'_>,
+    hits: &mut Vec<HitZone<ControlId>>,
+) {
+    // It appears together with the picture, not on the black sheet before it.
+    let a = st.resume_ask_alpha * (1.0 - st.cover_alpha);
+    let Some(secs) = st.resume_ask.filter(|_| a > 0.01 && st.error.is_none()) else {
+        return;
+    };
+    let s = st.scale;
+    let (Some(left), Some(center)) = (
+        d2d.text_format(st.lang, 15.0 * s, false, HAlign::Left),
+        d2d.text_format(st.lang, 15.0 * s, false, HAlign::Center),
+    ) else {
+        return;
+    };
+    let question =
+        st.s.continue_from
+            .replace("{}", &format_time(secs.max(0.0) as u64));
+    let side = if st.popup_mode {
+        12.0
+    } else {
+        metrics::CONTROLS_SIDE
+    } * s;
+    let l = ResumeAskLayout::compute(
+        w,
+        h,
+        side,
+        s,
+        d2d.measure_text_width(&question, &left, true),
+        d2d.measure_text_width(st.s.ok, &center, false),
+        d2d.measure_text_width(st.s.start_again, &center, false),
+    );
+    let radius = metrics::BTN_RADIUS * s;
+    fill_rounded(
+        rt,
+        brush,
+        l.pill,
+        radius,
+        colors::BLACK,
+        colors::SHAPE_ALPHA * a,
+    );
+    if let Some(r) = l.question {
+        d2d.draw_text(
+            rt,
+            brush,
+            &question,
+            &left,
+            rect_f(r.x, r.y, r.w, r.h),
+            hex_color(colors::WHITE, a),
+            true,
+        );
+    }
+    for (id, r, label, color) in [
+        (ControlId::ResumeOk, l.ok_btn, st.s.ok, colors::ACCENT),
+        (
+            ControlId::ResumeStartAgain,
+            l.again_btn,
+            st.s.start_again,
+            colors::WHITE,
+        ),
+    ] {
+        let hover = st.hover_level(id);
+        if hover > 0.0 {
+            fill_rounded(
+                rt,
+                brush,
+                r,
+                radius,
+                colors::WHITE,
+                colors::HOVER_ALPHA * a * hover,
+            );
+        }
+        d2d.draw_text(
+            rt,
+            brush,
+            label,
+            &center,
+            rect_f(r.x, r.y, r.w, r.h),
+            hex_color(color, a),
+            false,
+        );
+        if st.focused_control == Some(id) {
+            draw_focus_ring(rt, brush, r, radius, s);
+        }
+        hits.push(HitZone { rect: r, id });
+    }
+}
+
 /// Renders the overlay. Returns `(more_max_scroll, more_menu_rect)` for scroll clamping & subtitle overlap check.
 #[allow(clippy::too_many_arguments)]
 pub fn render_overlay(
@@ -547,6 +644,8 @@ pub fn render_overlay(
             true,
         );
     }
+
+    draw_resume_ask(d2d, rt, brush, (w, h), st, hits);
 
     let a = st.controls_alpha.clamp(0.0, 1.0);
     // These screens have no picture to keep clean, so the window can always be closed from them.
