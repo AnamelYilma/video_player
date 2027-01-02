@@ -26,7 +26,7 @@ Sun Player aims for all three at once:
 
 ### Playback
 - Opens common video and music formats: MP4, MKV, AVI, MOV, WMV, FLV, WebM, M4V, MPEG, TS, M2TS, 3GP, OGV, MP3, FLAC, WAV, M4A, AAC, OGG, Opus, WMA, ALAC, AIFF and APE.
-- Resumes where you stopped, for every file you have opened.
+- Resumes where you stopped, for every file you have opened. A small question at the bottom left lets you start again instead.
 - Plays the next item automatically. Choose *On*, *Off*, *Shuffle* or *Repeat* (off, one, all).
 - Seek with the bar or with `Left` and `Right`.
 - Pitch-corrected audio at any speed.
