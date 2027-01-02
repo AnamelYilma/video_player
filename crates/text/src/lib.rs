@@ -47,6 +47,10 @@ pub struct Strings {
     pub never_on_top: &'static str,
     pub cannot_play: &'static str,
     pub file_missing: &'static str,
+    /// `{}` is the time.
+    pub continue_from: &'static str,
+    pub ok: &'static str,
+    pub start_again: &'static str,
 
     // Tooltips and accessibility names.
     pub play: &'static str,
@@ -110,6 +114,9 @@ const ENGLISH: Strings = Strings {
     never_on_top: "Never on top",
     cannot_play: "This file cannot be played",
     file_missing: "This file is no longer there",
+    continue_from: "Continue from {}?",
+    ok: "OK",
+    start_again: "Start again",
 
     play: "Play",
     pause: "Pause",
@@ -172,6 +179,9 @@ const AMHARIC: Strings = Strings {
     never_on_top: "ከላይ አይሁን",
     cannot_play: "ይህን ፋይል ማጫወት አልተቻለም",
     file_missing: "ፋይሉ ከቦታው የለም",
+    continue_from: "ከ {} ይቀጥል?",
+    ok: "እሺ",
+    start_again: "ከመጀመሪያው",
 
     play: "አጫውት",
     pause: "አቁም",
@@ -299,6 +309,9 @@ mod tests {
             s.never_on_top,
             s.cannot_play,
             s.file_missing,
+            s.continue_from,
+            s.ok,
+            s.start_again,
             s.play,
             s.pause,
             s.next,
@@ -401,6 +414,7 @@ mod tests {
             assert_eq!(got_en, want_en);
             assert_eq!(got_am, want_am);
         }
+        assert!(en.continue_from.contains("{}") && am.continue_from.contains("{}"));
         assert_eq!(en.default_playlist_prefix, "Playlist");
         assert_eq!(am.default_playlist_prefix, "ዝርዝር");
         assert_eq!(en.unknown_track, "Track");
