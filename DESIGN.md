@@ -140,7 +140,8 @@ Pictures `12` to `15`, `17`.
 - **Look:** only the video, corner to corner. No frame, title, radius or shadow. It opens clean.
 - **Opening:** `popup` in the main controls opens it in "On top while playing", with the side panel and menu closed. First time: 480 wide in the video's shape, 40 from the right and bottom of the work area. Later: its last place and size. At least 320 wide.
 - **Pointer over it:** the controls fade in as in section 7. They go when the pointer leaves, or after 2.5 seconds without movement.
-- **Controls:** the line, 12 from the sides, centre 52 above the bottom. Below it, 4 above the bottom and 12 from the sides: `play`/`pause` on the left; on the right one `shape` with the `popup` button and the current choice in `accent`, then `window`, then `close`. Under 400 wide, hide the written choice and keep it in the tooltip.
+- **Controls:** the line, 12 from the sides, centre 52 above the bottom. Below it, 4 above the bottom and 12 from the sides: `play`/`pause` on the left; on the right one `shape` with `playlist`, the `popup` button and the current choice in `accent`, then `window`, then `close`. Under 400 wide, or when it does not fit, hide the written choice and keep it in the tooltip.
+- **Playlist:** `playlist` or `L` opens a small form of the side panel over the video: the header, then only rows of 44 with number and name, as for music. No images, Add, Auto or Edit. Under 640 wide it covers the whole pop-up. Clicking an item plays it and closes the list.
 - **One button, three choices:** each click on `popup` moves to the next: On top while playing, Always on top, Never on top, then the first again.
 - `window` returns to the main window at the same second. `close` closes the player.
 - Drag anywhere on the video to move it. Drag an edge (12 units deep) or corner (a 32-unit square) to resize it, the same as the normal window; it keeps the video's shape.
