@@ -75,6 +75,7 @@ pub mod metrics {
     pub const HOVER_OPEN_MS: u64 = 150;
     pub const HOVER_CLOSE_MS: u64 = 250;
     pub const TOAST_MS: u64 = 900;
+    pub const RESUME_ASK_MS: u64 = 4000;
     pub const OPEN_FADE_MS: u64 = 220;
 
     pub const HOVER_FADE_MS: u64 = 120;
