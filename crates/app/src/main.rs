@@ -30,7 +30,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 use text::{Strings, detect_windows_language, picture_label, popup_mode_label, strings};
-use ui_state::{ControlId, HitRect, HitZone, MorePage, PanelHit, panel_width_px};
+use ui_state::{
+    ControlId, HitRect, HitZone, MorePage, PanelHit, panel_row_h, panel_width_px, picker_max_scroll,
+};
 use util::{
     aspect_locked_size, detect_media_kind, display_name, format_light, format_speed, format_time,
     format_volume, lang_matches, step_speed, toggle_z_speed,
@@ -201,6 +203,7 @@ struct App {
     hover_view_open: bool,
     panel_open: bool,
     panel_picker_open: bool,
+    panel_picker_scroll: f32,
     panel_add_open: bool,
     panel_edit_mode: bool,
     panel_edit_name: String,
@@ -444,7 +447,7 @@ impl App {
 
     fn is_panel_overlay(&self) -> bool {
         let (w, _) = get_client_size(self.main_hwnd);
-        (w as f32 / self.scale()) < metrics::PANEL_OVERLAY_THRESHOLD_W
+        self.popup_mode || (w as f32 / self.scale()) < metrics::PANEL_OVERLAY_THRESHOLD_W
     }
 
     fn video_aspect(&self) -> f64 {
@@ -466,16 +469,18 @@ impl App {
             return;
         };
         let s = self.scale();
-        let (_, ph) = get_client_size(self.panel_hwnd);
-        let list_h = (ph as f32 - (metrics::PANEL_HEADER_H + metrics::PANEL_FOOTER_H) * s).max(1.0);
+        // Not the panel: it gets its new height only when it is shown.
+        let (_, ph) = get_client_size(self.main_hwnd);
+        let footer = if self.popup_mode {
+            0.0
+        } else {
+            metrics::PANEL_FOOTER_H
+        };
+        let list_h = (ph as f32 - (metrics::PANEL_HEADER_H + footer) * s).max(1.0);
         let mut y = 0.0_f32;
         let mut cur_h = metrics::PANEL_ITEM_VIDEO_H * s;
         for (i, item) in self.lib.active_playlist().items.iter().enumerate() {
-            let rh = if item.kind == MediaKind::Video {
-                metrics::PANEL_ITEM_VIDEO_H * s
-            } else {
-                metrics::PANEL_ITEM_MUSIC_H * s
-            };
+            let rh = panel_row_h(item.kind, self.popup_mode) * s;
             if i == cur {
                 cur_h = rh;
                 break;
@@ -490,7 +495,7 @@ impl App {
         self.dpi = unsafe { GetDpiForWindow(self.main_hwnd) }.max(96);
         let (w, h) = get_client_size(self.main_hwnd);
         let s = self.scale();
-        let show_panel = self.panel_open && !self.popup_mode;
+        let show_panel = self.panel_open;
         let overlay_panel = self.is_panel_overlay();
         let panel_w = if show_panel { panel_width_px(w, s) } else { 0 };
         let video_w = if show_panel && !overlay_panel {
@@ -608,7 +613,7 @@ impl App {
             return;
         }
         self.render_overlay_now();
-        if self.panel_open && !self.popup_mode {
+        if self.panel_open {
             self.render_panel_now();
         }
     }
@@ -625,7 +630,7 @@ impl App {
         }
 
         let (cw, ch) = get_client_size(self.main_hwnd);
-        let show_panel = self.panel_open && !self.popup_mode;
+        let show_panel = self.panel_open;
         let ow = if show_panel {
             (cw - panel_width_px(cw, self.scale())).max(1)
         } else {
@@ -713,7 +718,7 @@ impl App {
     }
 
     fn render_panel_now(&mut self) {
-        if self.minimized || !self.panel_open || self.popup_mode {
+        if self.minimized || !self.panel_open {
             return;
         }
         let (pw, ph) = get_client_size(self.panel_hwnd);
@@ -745,6 +750,8 @@ impl App {
             active_idx,
             current_index: self.lib.current_index,
             picker_open: self.panel_picker_open,
+            picker_scroll: self.panel_picker_scroll,
+            compact: self.popup_mode,
             add_menu_open: self.panel_add_open,
             edit_mode: self.panel_edit_mode,
             edit_name: &self.panel_edit_name,
@@ -1183,7 +1190,11 @@ impl App {
     }
 
     fn queue_next_thumbnail(&mut self) {
-        if !self.playback_started_for_thumbs || self.thumb_worker_busy || !self.panel_open {
+        if !self.playback_started_for_thumbs
+            || self.thumb_worker_busy
+            || !self.panel_open
+            || self.popup_mode
+        {
             return;
         }
         let Some(dll) = self.mpv.as_ref().map(|m| m.dll_path().to_path_buf()) else {
@@ -1274,21 +1285,25 @@ impl App {
     }
 
     fn toggle_panel(&mut self) {
-        if self.popup_mode {
-            return;
-        }
         self.more_open = false;
         self.hover_view_open = false;
-        self.panel_open = !self.panel_open;
         if self.panel_open {
-            self.scroll_panel_to_current();
-            self.queue_next_thumbnail();
-        } else {
-            self.panel_picker_open = false;
-            self.panel_add_open = false;
-            self.panel_edit_mode = false;
+            self.reset_panel();
+            self.sync_child_windows();
+            return;
         }
+        self.panel_open = true;
+        self.scroll_panel_to_current();
+        self.queue_next_thumbnail();
         self.sync_child_windows();
+    }
+
+    fn reset_panel(&mut self) {
+        self.panel_open = false;
+        self.panel_hover = None;
+        self.panel_picker_open = false;
+        self.panel_add_open = false;
+        self.panel_edit_mode = false;
     }
 
     fn handle_mpv_events(&mut self) {
@@ -1767,10 +1782,7 @@ impl App {
         self.saved_placement = Some(normal_placement(self.main_hwnd));
         self.more_open = false;
         self.hover_view_open = false;
-        self.panel_open = false;
-        self.panel_picker_open = false;
-        self.panel_add_open = false;
-        self.panel_edit_mode = false;
+        self.reset_panel();
         self.popup_mode = true;
         self.popup_on_top = PopupOnTop::WhilePlaying;
 
@@ -1835,6 +1847,7 @@ impl App {
             normal_placement(self.main_hwnd).rcNormalPosition,
         ));
         self.persist_settings();
+        self.reset_panel();
         self.popup_mode = false;
         self.restore_main_frame(HWND_NOTOPMOST);
         self.sync_child_windows();
@@ -2055,15 +2068,13 @@ impl App {
     fn handle_panel_click(&mut self, id: PanelHit) {
         match id {
             PanelHit::ClosePanel => {
-                self.panel_open = false;
-                self.panel_picker_open = false;
-                self.panel_add_open = false;
-                self.panel_edit_mode = false;
+                self.reset_panel();
                 self.sync_child_windows();
             }
             PanelHit::TitleDropdown => {
                 self.panel_add_open = false;
                 self.panel_picker_open = !self.panel_picker_open;
+                self.panel_picker_scroll = 0.0;
                 self.render_panel_now();
             }
             PanelHit::PickerItem(idx) => {
@@ -2090,6 +2101,11 @@ impl App {
             PanelHit::ItemPlay(idx) => {
                 if let Some(item) = self.lib.active_playlist().items.get(idx).cloned() {
                     self.play_item_at(idx, &item.path);
+                    // In the pop-up the list lies over the video.
+                    if self.popup_mode {
+                        self.reset_panel();
+                        self.sync_child_windows();
+                    }
                 }
             }
             PanelHit::ItemMoveUp(idx) => {
@@ -2172,6 +2188,7 @@ impl App {
             vec![
                 ControlId::SeekBar,
                 ControlId::PlayPause,
+                ControlId::Playlist,
                 ControlId::Popup,
                 ControlId::PopupWindow,
                 ControlId::PopupClose,
@@ -2513,7 +2530,10 @@ unsafe extern "system" fn overlay_wnd_proc(
                             unsafe {
                                 let _ = KillTimer(Some(app.main_hwnd), TIMER_HOVER_CLOSE);
                             }
-                            if hit == Some(ControlId::Playlist) && !app.panel_open && !app.more_open
+                            if hit == Some(ControlId::Playlist)
+                                && !app.panel_open
+                                && !app.more_open
+                                && !app.popup_mode
                             {
                                 unsafe {
                                     SetTimer(
@@ -2771,8 +2791,16 @@ unsafe extern "system" fn panel_wnd_proc(
                 if let Ok(mut guard) = cell.try_borrow_mut()
                     && let Some(app) = guard.as_mut()
                 {
-                    app.panel_scroll =
-                        (app.panel_scroll - (delta as f32) * 0.5).clamp(0.0, app.panel_max_scroll);
+                    if app.panel_picker_open {
+                        let count = app.lib.user_playlists.len() + 1;
+                        let (_, ph) = get_client_size(hwnd);
+                        let max = picker_max_scroll(count, ph as f32, app.scale());
+                        app.panel_picker_scroll =
+                            (app.panel_picker_scroll - (delta as f32) * 0.5).clamp(0.0, max);
+                    } else {
+                        app.panel_scroll = (app.panel_scroll - (delta as f32) * 0.5)
+                            .clamp(0.0, app.panel_max_scroll);
+                    }
                     app.render_panel_now();
                 }
             });
@@ -3704,6 +3732,7 @@ fn main() {
         hover_view_open: false,
         panel_open: false,
         panel_picker_open: false,
+        panel_picker_scroll: 0.0,
         panel_add_open: false,
         panel_edit_mode: false,
         panel_edit_name: String::new(),
