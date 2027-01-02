@@ -42,6 +42,7 @@ Sun Player aims for all three at once:
 - `P` turns the video into a small, borderless window that keeps its shape while you resize it.
 - Drag anywhere on the picture to move it. Resize from any edge or corner.
 - Choose *On top while playing*, *Always on top* or *Never on top*. *On top while playing* lets you click your work; the video goes behind it once it is paused and you click elsewhere.
+- The playlist button or `L` opens a small list. Pick a video and the list closes.
 
 ### Playlists
 - `L` opens the playlist beside the video. The video keeps its shape and never sits under the list.
