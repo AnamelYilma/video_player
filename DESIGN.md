@@ -148,6 +148,7 @@ Pictures `12` to `15`, `17`.
 ## 11. Messages, subtitles, music, empty and error
 
 - **Message,** picture `20`: when a key or the wheel changes speed, volume or time, show the new value alone in the centre, just above the line: `shape`, 40 high, radius 20, 18 padding. Example: `2.0×`, `120%`, `12:09`. It fades after 900 ms. While `Alt` is held, it stays until release. The controls do not appear.
+- **Continue question:** a file that was not finished starts at its saved place. With the first picture, one `shape` appears at the left, 16 from the side (12 in the pop-up), bottom edge 72 above the bottom, 36 high, radius 18: "Continue from 12:19?", then `OK` in `accent`, then Start again in white. It fades after 4 seconds, which means continue. It stays while the pointer is on a button. `OK` closes it. Start again plays from the beginning. Without room for the question, only the two buttons show.
 - **Subtitles,** pictures `18`, `19`: centred, bottom of the text 32 above the bottom of the video. When the controls show, move to 72. Background `shape`, padding 2 and 10, radius 4. They hide under an open menu only if they would touch it. The Style page (menu, Subtitles, last row) sets size 50 to 300%, height 0 (bottom) to 100 (top), and color and opacity for the text and its background; the picture changes while dragging. Any change also replaces the colors, sizes and places written inside the subtitle file. Both opacity sliders cover 0 to 100%. A thin outline fades as the background becomes more opaque. The Aa sample previews both colors over gray.
 - **Music,** pictures `16`, `17`: background `music`, song name 32 from the left and 112 above the bottom, in the full window. In the pop-up it is 16 from the left and 12 from the top. The controls behave as with video.
 - **Empty playlist,** picture `11`: "Nothing here yet", a filled Add folder button (`text-1` with `#111111` text), an outlined Select files button (1-unit `#6B6B6B`), then "Or drop them here". Buttons are 44 high, radius 22.
@@ -193,6 +194,9 @@ Pictures `12` to `15`, `17`.
 | Never on top | ከላይ አይሁን |
 | This file cannot be played | ይህን ፋይል ማጫወት አልተቻለም |
 | This file is no longer there | ፋይሉ ከቦታው የለም |
+| Continue from 12:19? | ከ 12:19 ይቀጥል? |
+| OK | እሺ |
+| Start again | ከመጀመሪያው |
 
 The owner has not yet checked the Amharic words.
 
