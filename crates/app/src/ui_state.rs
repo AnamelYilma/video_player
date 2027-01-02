@@ -44,6 +44,8 @@ pub enum ControlId {
     VolumeBar,
     StyleSlider(usize),
     StyleColor(usize, usize),
+    ResumeOk,
+    ResumeStartAgain,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +174,34 @@ pub fn volume_bar(btn: HitRect, s: f32) -> (HitRect, HitRect) {
         (h - top - 20.0 * s).max(1.0),
     );
     (panel, track)
+}
+
+/// The continue question, at the left above the timeline.
+pub struct ResumeAskLayout {
+    pub pill: HitRect,
+    /// Left out when the window is too narrow for it.
+    pub question: Option<HitRect>,
+    pub ok_btn: HitRect,
+    pub again_btn: HitRect,
+}
+
+impl ResumeAskLayout {
+    /// Takes the widths of the three texts.
+    pub fn compute(w: f32, h: f32, side: f32, s: f32, question: f32, ok: f32, again: f32) -> Self {
+        let btn_h = metrics::BTN_SIZE * s;
+        let pad = 14.0 * s;
+        let (ok_w, again_w) = (ok + pad * 2.0, again + pad * 2.0);
+        let question_w = pad + question + 4.0 * s;
+        let fits = side * 2.0 + question_w + ok_w + again_w <= w;
+        let lead = if fits { question_w } else { 0.0 };
+        let y = h - metrics::MORE_MENU_BOTTOM * s - btn_h;
+        Self {
+            pill: HitRect::new(side, y, lead + ok_w + again_w, btn_h),
+            question: fits.then(|| HitRect::new(side + pad, y, question + 4.0 * s, btn_h)),
+            ok_btn: HitRect::new(side + lead, y, ok_w, btn_h),
+            again_btn: HitRect::new(side + lead + ok_w, y, again_w, btn_h),
+        }
+    }
 }
 
 /// Track of a slider row in the subtitle style page.
@@ -311,6 +341,20 @@ mod tests {
         // Smallest window: still inside it.
         let l = MainLayout::compute(metrics::MIN_WINDOW_W as f32, 240.0, 1.0, 90.0);
         assert!(volume_bar(l.vol_btn, 1.0).0.y >= 0.0);
+    }
+
+    #[test]
+    fn resume_question_stays_above_the_timeline() {
+        let l = ResumeAskLayout::compute(1280.0, 720.0, 16.0, 1.0, 140.0, 22.0, 76.0);
+        let bar = MainLayout::compute(1280.0, 720.0, 1.0, 90.0).seek_rect;
+        assert!(l.question.is_some());
+        assert!(l.pill.y + l.pill.h <= bar.y);
+        assert_eq!(l.again_btn.x + l.again_btn.w, l.pill.x + l.pill.w);
+        // Smallest pop-up: only the two buttons, inside the window.
+        let w = metrics::POPUP_MIN_W as f32;
+        let l = ResumeAskLayout::compute(w, 126.0, 12.0, 1.0, 140.0, 22.0, 76.0);
+        assert!(l.question.is_none());
+        assert!(l.pill.y >= 0.0 && l.pill.x + l.pill.w <= w - 12.0);
     }
 
     #[test]
