@@ -10,6 +10,14 @@ Sun Player shows only the picture until you move the mouse. It starts at once, u
 
 It is written in Rust with plain Win32 and Direct2D, with no web view and no script runtime. Playback is done by `libmpv`, the engine behind mpv.
 
+<p align="center">
+  <a href="docs/media/sun-player-video.mp4"><img src="docs/media/sun-player-preview.webp" width="360" alt="Short moving preview of Sun Player: opening a film, changing speed, the pop-up, and resume"></a>
+</p>
+<p align="center">
+  <a href="docs/media/sun-player-video.mp4"><b>▶ Watch the full video with sound (2:08)</b></a><br>
+  <sub>Music: "Happy Beats / Business Moves Vol. 1" by Sascha Ende (<a href="https://ende.app">ende.app</a>), <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, shortened</sub>
+</p>
+
 ---
 
 ## Why it exists
