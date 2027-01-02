@@ -97,6 +97,7 @@ const TIMER_TOAST_FADE: usize = 5;
 const TIMER_SAVE_RESUME: usize = 7;
 const TIMER_SEEK_FLUSH: usize = 8;
 const TIMER_VOLUME_CLOSE: usize = 9;
+const TIMER_RESUME_ASK: usize = 10;
 /// Space between low subtitles and the bottom of the picture.
 const SUB_MARGIN: f32 = 32.0;
 // Key presses inside this window become one mpv seek (keeps holding Right smooth).
@@ -173,6 +174,10 @@ struct App {
     toast_alpha: f32,
     toast_sticky: bool,
     toast_fade_start: Option<Instant>,
+    /// Where the file continued, until the question about it is answered or fades.
+    resume_ask: Option<f64>,
+    resume_ask_alpha: f32,
+    resume_ask_fade_start: Option<Instant>,
     hover_control: Option<ControlId>,
     hover_from: Option<ControlId>,
     hover_t: f32,
@@ -591,6 +596,7 @@ impl App {
     fn needs_overlay_visible(&self) -> bool {
         (self.controls_visible && self.controls_alpha > 0.01)
             || (self.toast_text.is_some() && self.toast_alpha > 0.01)
+            || self.resume_ask_alpha > 0.01
             || self.error.is_some()
             || self.cover_alpha > 0.0
             || self.is_empty_state()
@@ -671,6 +677,8 @@ impl App {
             panel_open: self.panel_open,
             toast_text: self.toast_text.as_deref(),
             toast_alpha: self.toast_alpha,
+            resume_ask: self.resume_ask,
+            resume_ask_alpha: self.resume_ask_alpha,
             error: error_ref,
             empty_state: self.is_empty_state(),
             cover_alpha: self.cover_alpha,
@@ -891,6 +899,39 @@ impl App {
         self.render_overlay_now();
     }
 
+    /// The video already plays from the saved place, so no answer means "continue".
+    fn show_resume_ask(&mut self) {
+        if self.resume_ask.is_none() || self.resume_ask_alpha > 0.0 {
+            return;
+        }
+        self.resume_ask_alpha = 1.0;
+        unsafe {
+            SetTimer(
+                Some(self.main_hwnd),
+                TIMER_RESUME_ASK,
+                metrics::RESUME_ASK_MS as u32,
+                None,
+            );
+        }
+        self.render_overlay_now();
+    }
+
+    fn close_resume_ask(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.main_hwnd), TIMER_RESUME_ASK);
+        }
+        self.resume_ask = None;
+        self.resume_ask_alpha = 0.0;
+        self.resume_ask_fade_start = None;
+        // Otherwise Enter would still press a button that is gone.
+        if matches!(
+            self.focused_control,
+            Some(ControlId::ResumeOk | ControlId::ResumeStartAgain)
+        ) {
+            self.focused_control = None;
+        }
+    }
+
     fn apply_popup_on_top(&self) {
         if !self.popup_mode {
             unsafe {
@@ -1009,6 +1050,7 @@ impl App {
         self.paused = false;
         self.resume_dirty = false;
         self.error = None;
+        self.close_resume_ask();
         self.playing_path = Some(path.to_path_buf());
         self.current_kind = detect_media_kind(path).unwrap_or(MediaKind::Video);
         self.cover_fade_start = None;
@@ -1046,6 +1088,7 @@ impl App {
                 self.render_all();
                 return;
             }
+            self.resume_ask = (resume > 1.0).then_some(resume);
         }
 
         // Non-blocking one-shot sidecar subtitle scan (LNG-4).
@@ -1357,6 +1400,7 @@ impl App {
                     }
                 }
                 MpvEventKind::PlaybackRestart => {
+                    self.show_resume_ask();
                     if self.cover_alpha > 0.0 && self.cover_fade_start.is_none() {
                         self.cover_fade_start = Some(Instant::now());
                         unsafe {
@@ -1366,6 +1410,7 @@ impl App {
                 }
                 MpvEventKind::LoadError => {
                     self.cover_alpha = 0.0;
+                    self.close_resume_ask();
                     if let Some(ref p) = self.playing_path {
                         let kind = if p.exists() {
                             ErrorKind::CannotPlay
@@ -1833,6 +1878,19 @@ impl App {
                     self.render_overlay_now();
                 }
             }
+            ControlId::ResumeOk => {
+                self.close_resume_ask();
+                self.render_overlay_now();
+            }
+            ControlId::ResumeStartAgain => {
+                self.close_resume_ask();
+                self.seek_pending = 0.0;
+                self.time_secs = 0.0;
+                if let Some(ref mpv) = self.mpv {
+                    mpv.seek_abs_exact(0.0);
+                }
+                self.render_overlay_now();
+            }
             ControlId::PlayPause => self.toggle_pause(),
             ControlId::Next => self.play_next(),
             ControlId::Volume => self.toggle_mute(),
@@ -2110,7 +2168,7 @@ impl App {
         self.show_controls();
         let (vw, _) = get_client_size(self.video_hwnd);
         let narrow = (vw as f32 / self.scale()) < metrics::NARROW_HIDE_NEXT_W;
-        let order: Vec<ControlId> = if self.popup_mode {
+        let mut order: Vec<ControlId> = if self.popup_mode {
             vec![
                 ControlId::SeekBar,
                 ControlId::PlayPause,
@@ -2146,6 +2204,9 @@ impl App {
                 ControlId::WinClose,
             ]
         };
+        if self.resume_ask_alpha > 0.0 {
+            order.splice(0..0, [ControlId::ResumeOk, ControlId::ResumeStartAgain]);
+        }
         let next = match self.focused_control {
             None => order[0],
             Some(cur) => {
@@ -3117,6 +3178,16 @@ unsafe extern "system" fn main_wnd_proc(
                                     keep = true;
                                 }
                             }
+                            if let Some(start) = app.resume_ask_fade_start {
+                                let t =
+                                    start.elapsed().as_millis() as f32 / metrics::FADE_MS as f32;
+                                app.resume_ask_alpha = 1.0 - t.min(1.0);
+                                if t >= 1.0 {
+                                    app.close_resume_ask();
+                                } else {
+                                    keep = true;
+                                }
+                            }
                             if !keep {
                                 unsafe {
                                     let _ = KillTimer(Some(hwnd), TIMER_FADE_TICK);
@@ -3159,6 +3230,27 @@ unsafe extern "system" fn main_wnd_proc(
                             if !over && app.slider_drag.is_none() {
                                 app.volume_open = false;
                                 app.render_overlay_now();
+                            }
+                        }
+                        // Waits one more round while the pointer or the Tab key is on a button.
+                        TIMER_RESUME_ASK => {
+                            let busy = [app.hover_control, app.focused_control]
+                                .into_iter()
+                                .flatten()
+                                .any(|id| {
+                                    matches!(id, ControlId::ResumeOk | ControlId::ResumeStartAgain)
+                                });
+                            if !busy {
+                                unsafe {
+                                    let _ = KillTimer(Some(hwnd), TIMER_RESUME_ASK);
+                                }
+                                if app.animations_enabled && !app.minimized {
+                                    app.resume_ask_fade_start = Some(Instant::now());
+                                    app.start_fade_tick();
+                                } else {
+                                    app.close_resume_ask();
+                                    app.render_overlay_now();
+                                }
                             }
                         }
                         TIMER_TOAST_FADE => {
@@ -3588,6 +3680,9 @@ fn main() {
         toast_alpha: 0.0,
         toast_sticky: false,
         toast_fade_start: None,
+        resume_ask: None,
+        resume_ask_alpha: 0.0,
+        resume_ask_fade_start: None,
         hover_control: None,
         hover_from: None,
         hover_t: 1.0,
