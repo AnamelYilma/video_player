@@ -2,7 +2,7 @@ use crate::d2d::{D2DContext, HAlign, PanelSurface, hex_color, rect_f};
 use crate::icons::draw_icon;
 use crate::ui_state::{
     ControlId, HitRect, HitZone, MainLayout, MorePage, PanelHit, PopupLayout, ResumeAskLayout,
-    style_track, volume_bar,
+    panel_row_h, style_track, volume_bar,
 };
 use contracts::{
     ErrorKind, IconId, Language, MediaKind, Playlist, PopupOnTop, Settings, TrackInfo, colors,
@@ -71,6 +71,9 @@ pub struct PanelRenderState<'a> {
     pub active_idx: usize,
     pub current_index: Option<usize>,
     pub picker_open: bool,
+    pub picker_scroll: f32,
+    /// In the pop-up: names only, without images and footer.
+    pub compact: bool,
     pub add_menu_open: bool,
     pub edit_mode: bool,
     pub edit_name: &'a str,
@@ -794,6 +797,7 @@ pub fn render_overlay(
         });
 
         for (r, id, icon) in [
+            (layout.playlist_btn, ControlId::Playlist, IconId::Playlist),
             (layout.window_btn, ControlId::PopupWindow, IconId::Window),
             (layout.close_btn, ControlId::PopupClose, IconId::Close),
         ] {
@@ -1739,7 +1743,11 @@ pub fn render_side_panel(
     let stroke = &d2d.stroke_style;
     let line_h = (1.0 * s).max(1.0);
     let header_h = metrics::PANEL_HEADER_H * s;
-    let footer_h = metrics::PANEL_FOOTER_H * s;
+    let footer_h = if st.compact {
+        0.0
+    } else {
+        metrics::PANEL_FOOTER_H * s
+    };
     let list_y = header_h;
     let list_h = (h - header_h - footer_h).max(1.0);
     let list_clip = HitRect::new(0.0, list_y, w, list_h);
@@ -1757,13 +1765,13 @@ pub fn render_side_panel(
     if let Some(pl) = active {
         let mut y_acc = 0.0_f32;
         for item in &pl.items {
-            let row_h = if item.kind == MediaKind::Video {
-                metrics::PANEL_ITEM_VIDEO_H * s
-            } else {
-                metrics::PANEL_ITEM_MUSIC_H * s
-            };
+            let row_h = panel_row_h(item.kind, st.compact) * s;
             let ry = list_y + y_acc - st.scroll_y;
-            if item.kind == MediaKind::Video && ry + row_h >= list_y && ry <= list_y + list_h {
+            if item.kind == MediaKind::Video
+                && !st.compact
+                && ry + row_h >= list_y
+                && ry <= list_y + list_h
+            {
                 let hash = util::path_hash_hex(&item.path);
                 let png = st.thumb_dir.join(format!("{hash}.png"));
                 loaded_thumbs.push(surface.get_or_load_thumb(d2d, &hash, &png));
@@ -1894,12 +1902,8 @@ pub fn render_side_panel(
         let dc_opt = rt.cast::<ID2D1DeviceContext>().ok();
         let mut y = list_y - scroll;
         for (idx, item) in pl.items.iter().enumerate() {
-            let is_video = item.kind == MediaKind::Video;
-            let row_h = if is_video {
-                metrics::PANEL_ITEM_VIDEO_H * s
-            } else {
-                metrics::PANEL_ITEM_MUSIC_H * s
-            };
+            let is_video = item.kind == MediaKind::Video && !st.compact;
+            let row_h = panel_row_h(item.kind, st.compact) * s;
             let rr = HitRect::new(0.0, y, w, row_h);
             if let Some(clipped_rr) = intersect_rect(rr, list_clip) {
                 let is_cur = st.current_index == Some(idx)
@@ -2158,7 +2162,19 @@ pub fn render_side_panel(
     if st.picker_open {
         let row_h = 44.0 * s;
         let ph = st.playlists.len() as f32 * row_h + 8.0 * s;
-        let pr = HitRect::new(8.0 * s, header_h + 4.0 * s, (w - 16.0 * s).max(1.0), ph);
+        let below = HitRect::new(0.0, header_h, w, (h - header_h).max(1.0));
+        let pr = HitRect::new(
+            8.0 * s,
+            header_h + 4.0 * s - st.picker_scroll,
+            (w - 16.0 * s).max(1.0),
+            ph,
+        );
+        unsafe {
+            rt.PushAxisAlignedClip(
+                &rect_f(below.x, below.y, below.w, below.h),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+        }
         fill_rounded(&rt, brush, pr, 10.0 * s, colors::PANEL, 1.0);
         draw_rounded_outline(&rt, brush, pr, 10.0 * s, colors::DIVIDER, 1.0, line_h);
         for (idx, pl) in st.playlists.iter().enumerate() {
@@ -2189,11 +2205,19 @@ pub fn render_side_panel(
                     false,
                 );
             }
-            hits.push(HitZone {
-                rect: rr,
-                id: PanelHit::PickerItem(idx),
-            });
+            if let Some(rect) = intersect_rect(rr, below) {
+                hits.push(HitZone {
+                    rect,
+                    id: PanelHit::PickerItem(idx),
+                });
+            }
         }
+        unsafe { rt.PopAxisAlignedClip() };
+    }
+
+    if st.compact {
+        let _ = surface.end_draw();
+        return max_scroll;
     }
 
     if st.add_menu_open {
